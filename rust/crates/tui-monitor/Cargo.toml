@@ -1,0 +1,20 @@
+[package]
+name = "tui-monitor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+clap.workspace = true
+crossterm.workspace = true
+dotenvy.workspace = true
+inference-runtime = { path = "../inference-runtime" }
+ratatui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shared-types = { path = "../shared-types" }
+sim-engine = { path = "../sim-engine" }
+sqlx.workspace = true
+tokio.workspace = true
+uuid.workspace = true

@@ -53,7 +53,7 @@ struct Cli {
     #[arg(long, default_value = DEFAULT_V1_0_0_IN_SAMPLE_CUTOFF)]
     in_sample_cutoff: NaiveDate,
 
-    /// Rolling sample size for KS/PSI drift monitoring (0 = disabled).
+    /// Rolling sample size for recent KS/PSI drift monitoring on the Signals tab (0 = disabled).
     #[arg(long, default_value_t = 60)]
     drift_window: usize,
 

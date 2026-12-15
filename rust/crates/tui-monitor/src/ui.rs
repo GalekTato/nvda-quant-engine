@@ -175,7 +175,7 @@ fn render_overview(frame: &mut Frame, area: Rect, app: &AppState) {
         .constraints([Constraint::Percentage(58), Constraint::Percentage(42)])
         .split(vertical[1]);
 
-    render_pipeline_health_panel(frame, top[0], app, true);
+    render_pipeline_health_panel(frame, top[0], app);
     render_daily_signal_panel(frame, top[1], app);
     render_equity_chart_panel(frame, bottom[0], app.snapshot.portfolio.as_ref());
     render_metrics_comparison_panel(frame, bottom[1], app.snapshot.portfolio.as_ref());
@@ -216,7 +216,7 @@ fn render_portfolio_and_audit(frame: &mut Frame, area: Rect, app: &AppState) {
     render_equity_chart_panel(frame, top[0], app.snapshot.portfolio.as_ref());
     render_metrics_comparison_panel(frame, top[1], app.snapshot.portfolio.as_ref());
     render_recent_trades_panel(frame, bottom[0], app.snapshot.portfolio.as_ref(), app.trade_scroll);
-    render_pipeline_health_panel(frame, bottom[1], app, false);
+    render_pipeline_health_panel(frame, bottom[1], app);
 }
 
 fn panel_block(title: &str) -> Block<'_> {
@@ -227,28 +227,49 @@ fn panel_block(title: &str) -> Block<'_> {
         .style(theme::panel_style())
 }
 
-fn render_pipeline_health_panel(frame: &mut Frame, area: Rect, app: &AppState, compact: bool) {
+fn render_pipeline_health_panel(frame: &mut Frame, area: Rect, app: &AppState) {
     let block = panel_block("Salud del Pipeline (pipeline_audit_log)");
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    let header_height = if app.snapshot.db_status.is_connected() {
+        1
+    } else {
+        2
+    };
     let sections = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(3)])
+        .constraints([Constraint::Length(header_height), Constraint::Min(3)])
         .split(inner);
 
+    let total_logs = app.snapshot.audit_logs.len();
+    let skip = app.audit_scroll.min(total_logs.saturating_sub(1));
+    let visible_capacity = usize::from(sections[1].height.saturating_sub(1)).max(1);
+    let visible_count = total_logs.saturating_sub(skip).min(visible_capacity);
+
     let db_line = match &app.snapshot.db_status {
-        DbHealthStatus::Connected => Line::from(vec![
-            Span::styled("TimescaleDB: ", theme::muted_style()),
-            Span::styled(
-                "CONNECTED",
-                theme::positive_style().add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("  ({} registros recientes)", app.snapshot.audit_logs.len()),
-                theme::muted_style(),
-            ),
-        ]),
+        DbHealthStatus::Connected => {
+            let count_label = if total_logs == 0 {
+                "  (0 registros)".to_string()
+            } else if visible_count < total_logs || skip > 0 {
+                format!(
+                    "  ({}-{} de {} registros)",
+                    skip + 1,
+                    skip + visible_count,
+                    total_logs
+                )
+            } else {
+                format!("  ({total_logs} registros recientes)")
+            };
+            Line::from(vec![
+                Span::styled("TimescaleDB: ", theme::muted_style()),
+                Span::styled(
+                    "CONNECTED",
+                    theme::positive_style().add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(count_label, theme::muted_style()),
+            ])
+        }
         DbHealthStatus::Unavailable(reason) => Line::from(vec![
             Span::styled("TimescaleDB: ", theme::muted_style()),
             Span::styled(
@@ -297,17 +318,12 @@ fn render_pipeline_health_panel(frame: &mut Frame, area: Rect, app: &AppState, c
     let header = Row::new(["Módulo", "Estado", "Filas", "Anom.", "Inicio UTC"])
         .style(theme::table_header_style());
 
-    let skip = app
-        .audit_scroll
-        .min(app.snapshot.audit_logs.len().saturating_sub(1));
-    let max_rows = if compact { 6 } else { 14 };
-
     let rows: Vec<Row> = app
         .snapshot
         .audit_logs
         .iter()
         .skip(skip)
-        .take(max_rows)
+        .take(visible_capacity)
         .map(|entry| {
             let anom_style = if entry.anomalies_count > 0 || entry.missing_rows_count > 0 {
                 theme::warning_style()
@@ -328,11 +344,11 @@ fn render_pipeline_health_panel(frame: &mut Frame, area: Rect, app: &AppState, c
     let table = Table::new(
         rows,
         [
-            Constraint::Percentage(30),
-            Constraint::Percentage(18),
-            Constraint::Percentage(16),
-            Constraint::Percentage(12),
-            Constraint::Percentage(24),
+            Constraint::Min(30),
+            Constraint::Length(8),
+            Constraint::Length(7),
+            Constraint::Length(5),
+            Constraint::Length(12),
         ],
     )
     .header(header)

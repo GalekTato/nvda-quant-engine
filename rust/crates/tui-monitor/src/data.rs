@@ -311,12 +311,11 @@ pub async fn load_monitor_snapshot(config: &MonitorDataConfig) -> MonitorSnapsho
     let portfolio = if let Some(bars) = ohlcv_bars {
         match align_market_steps(&bars, &snapshot_rows, config.start_date, config.end_date) {
             Ok(steps) => {
-                let drift_opt = if config.drift_window > 0 {
-                    Some(config.drift_window)
-                } else {
-                    None
-                };
-                match simulator.run_with_engine(&mut engine, &steps, drift_opt) {
+                // Align historical simulation with `sim-engine` defaults (`drift_window = None`)
+                // so bar-by-bar KS/PSI against the recent training baseline does not trip the
+                // Circuit Breaker on older historical regimes. Recent KS/PSI drift is evaluated
+                // in step 5 above for the Signals & Drift tab.
+                match simulator.run_with_engine(&mut engine, &steps, None) {
                     Ok(strategy) => {
                         let sim_bars: Vec<_> = steps
                             .iter()
@@ -404,7 +403,7 @@ async fn fetch_pipeline_audit_logs(
             anomalies_detected,
             COALESCE(message, '') AS message
         FROM pipeline_audit_log
-        ORDER BY started_at DESC
+        ORDER BY COALESCE(finished_at, started_at) DESC, started_at DESC
         LIMIT $1
         "#,
     )

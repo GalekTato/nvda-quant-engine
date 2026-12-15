@@ -1,5 +1,8 @@
-use chrono::{DateTime, Utc};
-use shared_types::{AssetMetadata, AssetRole, AuditAnomaly, AuditStatus, QuantError, RawMarketBar, Result};
+use chrono::{DateTime, NaiveDate, Utc};
+use shared_types::{
+    AssetMetadata, AssetRole, AuditAnomaly, AuditStatus, FundamentalEvent, QuantError,
+    RawMacroObservation, RawMarketBar, Result,
+};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -119,6 +122,117 @@ pub async fn upsert_raw_market_bars(pool: &PgPool, bars: &[RawMarketBar]) -> Res
 
         total_affected += result.rows_affected();
     }
+
+    Ok(total_affected)
+}
+
+pub async fn upsert_raw_macro_series(
+    pool: &PgPool,
+    observations: &[RawMacroObservation],
+) -> Result<u64> {
+    if observations.is_empty() {
+        return Ok(0);
+    }
+
+    let mut total_affected = 0_u64;
+
+    for chunk in observations.chunks(UPSERT_CHUNK_SIZE) {
+        let obs_dates: Vec<NaiveDate> = chunk.iter().map(|o| o.observation_date).collect();
+        let series_ids: Vec<&str> = chunk.iter().map(|o| o.series_id.as_str()).collect();
+        let values: Vec<f64> = chunk.iter().map(|o| o.value).collect();
+        let release_dates: Vec<NaiveDate> = chunk.iter().map(|o| o.release_date).collect();
+        let sources: Vec<&str> = chunk.iter().map(|o| o.source.as_str()).collect();
+
+        let result = sqlx::query(
+            r#"
+            INSERT INTO raw_macro_series (
+                observation_date, series_id, value, release_date, source
+            )
+            SELECT * FROM UNNEST(
+                $1::date[],
+                $2::text[],
+                $3::double precision[],
+                $4::date[],
+                $5::text[]
+            )
+            ON CONFLICT (observation_date, series_id, release_date) DO UPDATE SET
+                value = EXCLUDED.value,
+                source = EXCLUDED.source,
+                ingested_at = NOW()
+            "#,
+        )
+        .bind(&obs_dates)
+        .bind(&series_ids)
+        .bind(&values)
+        .bind(&release_dates)
+        .bind(&sources)
+        .execute(pool)
+        .await
+        .map_err(|e| QuantError::Database(format!("failed upserting raw_macro_series: {e}")))?;
+
+        total_affected += result.rows_affected();
+    }
+
+    Ok(total_affected)
+}
+
+pub async fn upsert_fundamental_events(
+    pool: &PgPool,
+    events: &[FundamentalEvent],
+) -> Result<u64> {
+    if events.is_empty() {
+        return Ok(0);
+    }
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| QuantError::Database(format!("failed starting fundamentals tx: {e}")))?;
+
+    let mut total_affected = 0_u64;
+    for ev in events {
+        let result = sqlx::query(
+            r#"
+            INSERT INTO fundamental_events (
+                ticker, event_type, fiscal_period, period_end_date, filing_date,
+                eps_actual, eps_estimate, eps_surprise_pct, revenue, yoy_rev_growth,
+                source, raw_payload
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            ON CONFLICT (ticker, event_type, filing_date, fiscal_period) DO UPDATE SET
+                period_end_date = EXCLUDED.period_end_date,
+                eps_actual = EXCLUDED.eps_actual,
+                eps_estimate = EXCLUDED.eps_estimate,
+                eps_surprise_pct = EXCLUDED.eps_surprise_pct,
+                revenue = EXCLUDED.revenue,
+                yoy_rev_growth = EXCLUDED.yoy_rev_growth,
+                source = EXCLUDED.source,
+                raw_payload = EXCLUDED.raw_payload,
+                ingested_at = NOW()
+            "#,
+        )
+        .bind(&ev.ticker)
+        .bind(&ev.event_type)
+        .bind(&ev.fiscal_period)
+        .bind(ev.period_end_date)
+        .bind(ev.filing_date)
+        .bind(ev.eps_actual)
+        .bind(ev.eps_estimate)
+        .bind(ev.eps_surprise_pct)
+        .bind(ev.revenue)
+        .bind(ev.yoy_rev_growth)
+        .bind(&ev.source)
+        .bind(&ev.raw_payload)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| QuantError::Database(format!("failed upserting fundamental_events: {e}")))?;
+
+        total_affected += result.rows_affected();
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| QuantError::Database(format!("failed committing fundamentals tx: {e}")))?;
 
     Ok(total_affected)
 }

@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,4 +75,31 @@ pub struct AuditAnomaly {
     pub code: String,
     pub severity: String,
     pub details: String,
+}
+
+/// Point-in-Time macroeconomic observation matching `raw_macro_series` in TimescaleDB.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RawMacroObservation {
+    pub observation_date: NaiveDate,
+    pub series_id: String,
+    pub value: f64,
+    pub release_date: NaiveDate,
+    pub source: String,
+}
+
+/// Point-in-Time fundamental filing / earnings event matching `fundamental_events`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FundamentalEvent {
+    pub ticker: String,
+    pub event_type: String,
+    pub fiscal_period: String,
+    pub period_end_date: Option<NaiveDate>,
+    pub filing_date: NaiveDate,
+    pub eps_actual: Option<f64>,
+    pub eps_estimate: Option<f64>,
+    pub eps_surprise_pct: Option<f64>,
+    pub revenue: Option<f64>,
+    pub yoy_rev_growth: Option<f64>,
+    pub source: String,
+    pub raw_payload: serde_json::Value,
 }

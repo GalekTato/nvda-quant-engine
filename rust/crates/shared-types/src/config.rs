@@ -10,6 +10,8 @@ pub const DEFAULT_HTTP_USER_AGENT: &str =
 pub struct AppConfig {
     pub database_url: String,
     pub http_user_agent: String,
+    pub fred_api_key: Option<String>,
+    pub sec_edgar_user_agent: Option<String>,
     pub inter_ticker_delay_ms: u64,
     pub max_retries: u32,
     pub request_timeout_secs: u64,
@@ -25,6 +27,16 @@ impl AppConfig {
 
         let http_user_agent = env::var("INGEST_HTTP_USER_AGENT")
             .unwrap_or_else(|_| DEFAULT_HTTP_USER_AGENT.to_string());
+
+        let fred_api_key = env::var("FRED_API_KEY")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty() && v != "your_fred_api_key_here");
+
+        let sec_edgar_user_agent = env::var("SEC_EDGAR_USER_AGENT")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
 
         let inter_ticker_delay_ms = env::var("INGEST_INTER_TICKER_DELAY_MS")
             .ok()
@@ -44,6 +56,8 @@ impl AppConfig {
         Ok(Self {
             database_url,
             http_user_agent,
+            fred_api_key,
+            sec_edgar_user_agent,
             inter_ticker_delay_ms,
             max_retries,
             request_timeout_secs,

@@ -6,4 +6,7 @@ pub mod market;
 pub use config::AppConfig;
 pub use error::{QuantError, Result};
 pub use manifest::{DriftBaseline, ModelManifest, ScalerConfig, ValidationMetrics};
-pub use market::{AssetMetadata, AssetRole, AuditAnomaly, AuditStatus, RawMarketBar};
+pub use market::{
+    AssetMetadata, AssetRole, AuditAnomaly, AuditStatus, FundamentalEvent, RawMacroObservation,
+    RawMarketBar,
+};

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/shared-types",
     "crates/ingest-core",
+    "crates/feature-engine",
 ]
 
 [workspace.package]

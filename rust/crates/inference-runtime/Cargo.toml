@@ -1,0 +1,13 @@
+[package]
+name = "inference-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ort.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shared-types = { path = "../shared-types" }
+thiserror.workspace = true
+tracing.workspace = true

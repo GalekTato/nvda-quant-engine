@@ -1,0 +1,28 @@
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Rust
+target/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Heavy artifacts (snapshots & model weights)
+artifacts/snapshots/*.parquet
+artifacts/models/*.onnx
+artifacts/models/**/*.onnx
+
+# Keep directory placeholders
+!.gitkeep
+
+# OS & editor files
+.DS_Store
+*.swp
+*.swo

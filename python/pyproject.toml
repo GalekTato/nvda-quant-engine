@@ -13,6 +13,10 @@ dependencies = [
     "pyarrow>=17.0",
     "scikit-learn>=1.5",
     "scipy>=1.13",
+    "torch>=2.4",
+    "onnx>=1.16",
+    "onnxruntime>=1.19",
+    "skl2onnx>=1.17",
 ]
 
 [project.optional-dependencies]

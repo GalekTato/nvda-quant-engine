@@ -27,7 +27,7 @@ Bitácora oficial de evaluación *Walk-Forward* (con purga de 5 días hábiles).
 
 | Run ID | Snapshot | Arquitectura | Pliegues Ganados | MCC (Dir) | MAE (Ret) | Pinball/MAE (Vol) | Sharpe (Sim) | Max DD | Estado |
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| `NN-01` | *Pendiente* | GRU + Attn (3 cabezas) | - | - | - | - | - | - | *Pendiente* |
+| `NN-01` | `features_v1.0_2026-12.parquet` | GRU + Attn (2×48, `W=20`, 3 cabezas + Uncertainty Weighting) | `7/32 (21.9%)` | `-0.0309 ± 0.1228` | `0.06151 ± 0.02528` (IC `+0.1063 ± 0.2167`) | `0.00597` / `0.01194 ± 0.00579` | *Fase 4* | *Fase 4* | Rechazado vs. `BM-02` (ADR-005); supera `BM-00` en Vol e IC > 0.05 |
 
 ---
 
@@ -35,4 +35,4 @@ Bitácora oficial de evaluación *Walk-Forward* (con purga de 5 días hábiles).
 
 | Fecha | Versión Modelo | Tipo (NN / HGB) | Compuerta 3 (Paridad ONNX) | Motivo de Promoción / Rechazo |
 | :--- | :--- | :--- | :---: | :--- |
-| *Pendiente* | - | - | [ ] | - |
+| `2026-12-14` | `v1.0.0` (`artifacts/models/v1.0/`) | `HGB (BM-02)` | `[ ]` Parcial (Python vs. ORT OK: `<= 5.96e-8`; cierre Rust en Sesión 7) | Promovido `BM-02` como Champion `v1.0.0` por ADR-005: `NN-01` ganó solo `7/32` pliegues (`21.9% < 60%`), MCC `-0.0309` (< `0.05` y < `BM-02 + 0.03`) y mejora MAE Ret `0.91%` (< `3%`). |

@@ -2159,6 +2159,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "sim-engine"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "chrono",
+ "clap",
+ "csv",
+ "dotenvy",
+ "inference-runtime",
+ "parquet",
+ "serde",
+ "serde_json",
+ "shared-types",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"

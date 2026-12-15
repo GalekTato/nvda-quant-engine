@@ -353,6 +353,7 @@ fn compute_rolling_std_from_options(values: &[Option<f64>], window: usize) -> Ve
         return out;
     }
     let mut buf = Vec::with_capacity(window);
+    #[allow(clippy::needless_range_loop)]
     for i in (window - 1)..n {
         buf.clear();
         let mut ok = true;
@@ -510,6 +511,7 @@ fn compute_bollinger_pos(prices: &[f64], sma: &[Option<f64>], window: usize) -> 
     if window < 2 || n < window {
         return out;
     }
+    #[allow(clippy::needless_range_loop)]
     for i in (window - 1)..n {
         if let Some(mean) = sma[i] {
             let slice = &prices[(i + 1 - window)..=i];
@@ -576,6 +578,7 @@ fn compute_rolling_corr(
 
     let mut xbuf = Vec::with_capacity(window);
     let mut ybuf = Vec::with_capacity(window);
+    #[allow(clippy::needless_range_loop)]
     for i in (window - 1)..n {
         xbuf.clear();
         ybuf.clear();
@@ -971,10 +974,9 @@ fn compute_calendar_cyclical(date: NaiveDate) -> (f64, f64, f64, f64) {
     )
 }
 
-fn compute_targets_5d(
-    adj_close: &[f64],
-    log_ret_1d: &[Option<f64>],
-) -> (Vec<Option<i16>>, Vec<Option<f64>>, Vec<Option<f64>>) {
+type Targets5d = (Vec<Option<i16>>, Vec<Option<f64>>, Vec<Option<f64>>);
+
+fn compute_targets_5d(adj_close: &[f64], log_ret_1d: &[Option<f64>]) -> Targets5d {
     let n = adj_close.len();
     let mut target_dir = vec![None; n];
     let mut target_ret = vec![None; n];
@@ -994,8 +996,8 @@ fn compute_targets_5d(
 
         let mut fwd_rets = Vec::with_capacity(TARGET_HORIZON_SESSIONS);
         let mut ok = true;
-        for j in (i + 1)..=(i + TARGET_HORIZON_SESSIONS) {
-            match log_ret_1d[j] {
+        for &val in &log_ret_1d[(i + 1)..=(i + TARGET_HORIZON_SESSIONS)] {
+            match val {
                 Some(r) if r.is_finite() => fwd_rets.push(r),
                 _ => {
                     ok = false;
@@ -1017,6 +1019,7 @@ mod tests {
     use chrono::{TimeZone, Utc};
     use serde_json::json;
 
+    #[allow(clippy::too_many_arguments)]
     fn make_bar(date: NaiveDate, ticker: &str, open: f64, high: f64, low: f64, close: f64, adj_close: f64, vol: i64) -> RawMarketBar {
         let ts = Utc
             .from_utc_datetime(&date.and_hms_opt(21, 0, 0).unwrap());

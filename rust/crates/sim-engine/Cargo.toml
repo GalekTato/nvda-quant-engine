@@ -1,0 +1,23 @@
+[package]
+name = "sim-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+arrow-array.workspace = true
+arrow-schema.workspace = true
+chrono.workspace = true
+clap.workspace = true
+csv.workspace = true
+dotenvy.workspace = true
+inference-runtime = { path = "../inference-runtime" }
+parquet.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shared-types = { path = "../shared-types" }
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

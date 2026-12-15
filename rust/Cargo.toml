@@ -5,6 +5,7 @@ members = [
     "crates/ingest-core",
     "crates/feature-engine",
     "crates/inference-runtime",
+    "crates/sim-engine",
 ]
 
 [workspace.package]

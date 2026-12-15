@@ -1,5 +1,10 @@
+use std::path::PathBuf;
+
 use clap::Parser;
-use feature_engine::{audit_gate2, compute_feature_set_v1, db, FEATURE_SET_VERSION};
+use feature_engine::{
+    audit_gate2, compute_feature_set_v1, db, default_snapshot_path, export_parquet_snapshot,
+    FEATURE_SET_VERSION,
+};
 use shared_types::{AppConfig, AuditStatus};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
@@ -8,12 +13,28 @@ use uuid::Uuid;
 #[derive(Debug, Parser)]
 #[command(
     name = "feature-engine",
-    about = "Point-in-Time feature engineering and Gate 2 auditor for NVDA Quant Engine"
+    about = "Point-in-Time feature engineering, Gate 2 auditor, and Parquet snapshot exporter for NVDA Quant Engine"
 )]
 struct Cli {
     /// Dry-run mode: compute and audit Gate 2 without writing to engineered_features.
     #[arg(long, default_value_t = false)]
     dry_run: bool,
+
+    /// Export Parquet snapshot of valid rows after computing & upserting engineered_features.
+    #[arg(long, default_value_t = false)]
+    export_snapshot: bool,
+
+    /// Export Parquet snapshot directly from existing engineered_features in DB without recomputing.
+    #[arg(long, default_value_t = false)]
+    snapshot_only: bool,
+
+    /// Directory where immutable Parquet snapshots are written.
+    #[arg(long, default_value = "artifacts/snapshots")]
+    snapshot_dir: PathBuf,
+
+    /// Allow overwriting an existing Parquet snapshot file.
+    #[arg(long, default_value_t = false)]
+    overwrite_snapshot: bool,
 }
 
 #[tokio::main]
@@ -40,6 +61,48 @@ async fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
+
+    if cli.snapshot_only {
+        info!(
+            version = FEATURE_SET_VERSION,
+            snapshot_dir = %cli.snapshot_dir.display(),
+            "exporting Parquet snapshot directly from engineered_features"
+        );
+        let valid_rows = match db::fetch_valid_engineered_features(&pool, FEATURE_SET_VERSION).await
+        {
+            Ok(rows) => rows,
+            Err(e) => {
+                error!("failed loading valid engineered_features: {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let Some(last) = valid_rows.last() else {
+            error!("no valid rows found in engineered_features for version {FEATURE_SET_VERSION}");
+            return std::process::ExitCode::FAILURE;
+        };
+        let output_path =
+            default_snapshot_path(&cli.snapshot_dir, FEATURE_SET_VERSION, last.timestamp);
+        match export_parquet_snapshot(&valid_rows, &output_path, cli.overwrite_snapshot) {
+            Ok(snap_report) => {
+                info!(
+                    path = %snap_report.path,
+                    rows = snap_report.rows_exported,
+                    rows_with_targets = snap_report.rows_with_targets,
+                    tail_null_targets = snap_report.tail_rows_null_targets,
+                    "Parquet snapshot exported successfully"
+                );
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&snap_report).unwrap_or_default()
+                );
+                return std::process::ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                error!("Parquet snapshot export failed: {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+    }
 
     let run_id = Uuid::new_v4();
     let module = format!("feature-engine:{FEATURE_SET_VERSION}");
@@ -183,6 +246,35 @@ async fn main() -> std::process::ExitCode {
     }
 
     info!(upserted, "feature-engine completed successfully");
+
+    if cli.export_snapshot {
+        let valid_rows: Vec<_> = output
+            .rows
+            .iter()
+            .filter(|r| r.is_valid_row)
+            .cloned()
+            .collect();
+        let Some(last) = valid_rows.last() else {
+            error!("no valid rows available for Parquet snapshot export");
+            return std::process::ExitCode::FAILURE;
+        };
+        let output_path =
+            default_snapshot_path(&cli.snapshot_dir, FEATURE_SET_VERSION, last.timestamp);
+        match export_parquet_snapshot(&valid_rows, &output_path, cli.overwrite_snapshot) {
+            Ok(snap_report) => {
+                info!(
+                    path = %snap_report.path,
+                    rows = snap_report.rows_exported,
+                    "Parquet snapshot exported successfully"
+                );
+            }
+            Err(e) => {
+                error!("Parquet snapshot export failed: {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+    }
+
     println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
     std::process::ExitCode::SUCCESS
 }

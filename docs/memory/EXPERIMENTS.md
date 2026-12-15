@@ -11,13 +11,15 @@ Bitácora oficial de evaluación *Walk-Forward* (con purga de 5 días hábiles).
 
 ---
 
-## 1. Benchmark Base (`scikit-learn` / Heurísticos — Fase 2)
+## 1. Benchmark Base (`scikit-learn` / Heurísticos — Fase 2/3)
 
-| Run ID | Snapshot | Nivel / Modelo | MCC (Dir) | MAE (Ret) | Pinball/MAE (Vol) | Sharpe (Sim) | Max DD | Notas |
-| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| `BM-00` | *Pendiente* | Nivel 0: Naïve / Buy & Hold | - | - | - | - | - | Piso absoluto |
-| `BM-01` | *Pendiente* | Nivel 1: Logistic / Huber | - | - | - | - | - | Señal lineal |
-| `BM-02` | *Pendiente* | Nivel 2: HistGradientBoosting | - | - | - | - | - | Rival a vencer |
+*Evaluación sobre `features_v1.0_2026-12.parquet` (**32 pliegues trimestrales Walk-Forward expansivos**, Train ≥ 3 años / Val 6 meses / Test 3 meses, purga de 5 días hábiles, `RobustScaler` ajustado solo en Train; ventana *out-of-sample*: `2018-09-28` a `2026-10-07`).*
+
+| Run ID | Snapshot | Nivel / Modelo | MCC (Dir) | MAE (Ret) | Spearman IC (Ret) | Pinball/MAE (Vol) | Sharpe (Sim) | Max DD | Notas |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| `BM-00` | `features_v1.0_2026-12.parquet` | Nivel 0: Naïve / Buy & Hold | `+0.0000 ± 0.0000` | `0.05204 ± 0.01698` | `+0.0000 ± 0.0000` | `0.01346 ± 0.00482` | *Fase 4* | *Fase 4* | Piso absoluto (Dir=+1, Ret=media Train, Vol=persistencia `vol_5d`) |
+| `BM-01` | `features_v1.0_2026-12.parquet` | Nivel 1: Logistic / Huber | `+0.0096 ± 0.1623` | `0.07304 ± 0.03854` | `+0.1422 ± 0.2327` | `0.01197 ± 0.00626` | *Fase 4* | *Fase 4* | Señal lineal (`C`/`alpha` en Val); mejora IC y Vol vs. Nivel 0 |
+| `BM-02` | `features_v1.0_2026-12.parquet` | Nivel 2: HistGradientBoosting | `+0.0747 ± 0.1421` | `0.06207 ± 0.03146` | `+0.1228 ± 0.1800` | `0.01151 ± 0.00541` | *Fase 4* | *Fase 4* | Rival a vencer (MCC > 0.05, MAE Vol -14.5% vs. Nivel 0) |
 
 ---
 

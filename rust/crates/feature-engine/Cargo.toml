@@ -6,8 +6,11 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+arrow-array = { workspace = true }
+arrow-schema = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
+parquet = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 shared-types = { path = "../shared-types" }

@@ -1,0 +1,12 @@
+Metadata-Version: 2.4
+Name: nvda-quant-train
+Version: 0.1.0
+Summary: Training, Walk-Forward validation, and benchmark suite for NVDA Quant Engine
+Requires-Python: >=3.11
+Requires-Dist: numpy>=1.26
+Requires-Dist: pandas>=2.2
+Requires-Dist: pyarrow>=17.0
+Requires-Dist: scikit-learn>=1.5
+Requires-Dist: scipy>=1.13
+Provides-Extra: dev
+Requires-Dist: pytest>=8.0; extra == "dev"

@@ -394,6 +394,94 @@ pub async fn upsert_engineered_features(
     Ok(total_affected)
 }
 
+pub async fn fetch_valid_engineered_features(
+    pool: &PgPool,
+    feature_set_version: &str,
+) -> Result<Vec<EngineeredFeatureRow>> {
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            timestamp, feature_set_version,
+            nvda_log_ret_1d, nvda_log_ret_5d, nvda_log_ret_20d,
+            nvda_dist_sma20, nvda_dist_sma50,
+            nvda_realized_vol_5d, nvda_realized_vol_20d,
+            nvda_atr_norm_14d, nvda_garman_klass_vol,
+            nvda_rsi_14, nvda_macd_line, nvda_macd_hist,
+            nvda_bb_pos_20, nvda_rel_vol_20d,
+            tsm_ret_5d, asml_ret_5d, amd_ret_5d, intc_ret_5d,
+            msft_ret_5d, meta_ret_5d, soxx_ret_5d, qqq_ret_5d,
+            corr_nvda_soxx_20d, corr_nvda_qqq_20d,
+            vix_level, vix_chg_5d, us10y_level, us10y_chg_5d,
+            fed_funds_rate, cpi_yoy,
+            days_to_next_earnings, days_since_last_earnings,
+            last_eps_surprise_pct, last_yoy_rev_growth,
+            dow_sin, dow_cos, month_sin, month_cos,
+            target_dir_5d, target_ret_5d, target_vol_5d,
+            is_valid_row
+        FROM engineered_features
+        WHERE feature_set_version = $1 AND is_valid_row = TRUE
+        ORDER BY timestamp ASC
+        "#,
+    )
+    .bind(feature_set_version)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| QuantError::Database(format!("failed querying engineered_features: {e}")))?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let get_err = |e: sqlx::Error| QuantError::Database(e.to_string());
+        out.push(EngineeredFeatureRow {
+            timestamp: row.try_get("timestamp").map_err(get_err)?,
+            feature_set_version: row.try_get("feature_set_version").map_err(get_err)?,
+            nvda_log_ret_1d: row.try_get("nvda_log_ret_1d").map_err(get_err)?,
+            nvda_log_ret_5d: row.try_get("nvda_log_ret_5d").map_err(get_err)?,
+            nvda_log_ret_20d: row.try_get("nvda_log_ret_20d").map_err(get_err)?,
+            nvda_dist_sma20: row.try_get("nvda_dist_sma20").map_err(get_err)?,
+            nvda_dist_sma50: row.try_get("nvda_dist_sma50").map_err(get_err)?,
+            nvda_realized_vol_5d: row.try_get("nvda_realized_vol_5d").map_err(get_err)?,
+            nvda_realized_vol_20d: row.try_get("nvda_realized_vol_20d").map_err(get_err)?,
+            nvda_atr_norm_14d: row.try_get("nvda_atr_norm_14d").map_err(get_err)?,
+            nvda_garman_klass_vol: row.try_get("nvda_garman_klass_vol").map_err(get_err)?,
+            nvda_rsi_14: row.try_get("nvda_rsi_14").map_err(get_err)?,
+            nvda_macd_line: row.try_get("nvda_macd_line").map_err(get_err)?,
+            nvda_macd_hist: row.try_get("nvda_macd_hist").map_err(get_err)?,
+            nvda_bb_pos_20: row.try_get("nvda_bb_pos_20").map_err(get_err)?,
+            nvda_rel_vol_20d: row.try_get("nvda_rel_vol_20d").map_err(get_err)?,
+            tsm_ret_5d: row.try_get("tsm_ret_5d").map_err(get_err)?,
+            asml_ret_5d: row.try_get("asml_ret_5d").map_err(get_err)?,
+            amd_ret_5d: row.try_get("amd_ret_5d").map_err(get_err)?,
+            intc_ret_5d: row.try_get("intc_ret_5d").map_err(get_err)?,
+            msft_ret_5d: row.try_get("msft_ret_5d").map_err(get_err)?,
+            meta_ret_5d: row.try_get("meta_ret_5d").map_err(get_err)?,
+            soxx_ret_5d: row.try_get("soxx_ret_5d").map_err(get_err)?,
+            qqq_ret_5d: row.try_get("qqq_ret_5d").map_err(get_err)?,
+            corr_nvda_soxx_20d: row.try_get("corr_nvda_soxx_20d").map_err(get_err)?,
+            corr_nvda_qqq_20d: row.try_get("corr_nvda_qqq_20d").map_err(get_err)?,
+            vix_level: row.try_get("vix_level").map_err(get_err)?,
+            vix_chg_5d: row.try_get("vix_chg_5d").map_err(get_err)?,
+            us10y_level: row.try_get("us10y_level").map_err(get_err)?,
+            us10y_chg_5d: row.try_get("us10y_chg_5d").map_err(get_err)?,
+            fed_funds_rate: row.try_get("fed_funds_rate").map_err(get_err)?,
+            cpi_yoy: row.try_get("cpi_yoy").map_err(get_err)?,
+            days_to_next_earnings: row.try_get("days_to_next_earnings").map_err(get_err)?,
+            days_since_last_earnings: row.try_get("days_since_last_earnings").map_err(get_err)?,
+            last_eps_surprise_pct: row.try_get("last_eps_surprise_pct").map_err(get_err)?,
+            last_yoy_rev_growth: row.try_get("last_yoy_rev_growth").map_err(get_err)?,
+            dow_sin: row.try_get("dow_sin").map_err(get_err)?,
+            dow_cos: row.try_get("dow_cos").map_err(get_err)?,
+            month_sin: row.try_get("month_sin").map_err(get_err)?,
+            month_cos: row.try_get("month_cos").map_err(get_err)?,
+            target_dir_5d: row.try_get("target_dir_5d").map_err(get_err)?,
+            target_ret_5d: row.try_get("target_ret_5d").map_err(get_err)?,
+            target_vol_5d: row.try_get("target_vol_5d").map_err(get_err)?,
+            is_valid_row: row.try_get("is_valid_row").map_err(get_err)?,
+        });
+    }
+
+    Ok(out)
+}
+
 pub async fn record_audit_start(pool: &PgPool, run_id: Uuid, module: &str) -> Result<()> {
     sqlx::query(
         r#"

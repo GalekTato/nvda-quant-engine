@@ -4,18 +4,18 @@
 
 ## Estado General
 * **Fase actual:** **Fase 1 (Infraestructura y Datos)** en curso.
-* **Último hito completado (Sesión 1):** Estructura base del repositorio (`infra/`, `rust/crates/`, `python/src/`, `artifacts/`), `.gitignore`, `.env.example`, `infra/docker-compose.yml` (con montaje en `/docker-entrypoint-initdb.d/`) y migraciones SQL (`001_hypertables.sql`, `002_metadata_and_audit.sql`) verificadas sin errores ni warnings sobre `timescale/timescaledb:latest-pg16` (6 tablas, 3 *hypertables*, 9 activos sembrados en `assets_metadata`).
-* **Bloqueos activos:** Red bridge (`veth`) de Docker deshabilitada en el host por desfase de kernel tras actualización de CachyOS (`7.3.7-2-cachyos` en ejecución vs. módulos `7.3.8-1-cachyos` instalados). Requiere reinicio del host para levantar `docker compose -f infra/docker-compose.yml up -d`.
+* **Último hito completado (Sesión 2):** TimescaleDB operativo en `localhost:5432`. Workspace Rust (`rust/Cargo.toml`) inicializado con crates `shared-types` e `ingest-core` (`sqlx` runtime queries, conector asíncrono Yahoo Finance + fallback Stooq con `User-Agent`, backoff exponencial y retardo entre tickers). Ingesta histórica real verificada: **27,036 filas** en `raw_market_ohlcv` (9/9 activos, 3,004 sesiones NYSE exactas c/u entre `2015-01-02` y `2026-12-11`, `missing_rows_count = 0`) y auditoría registrada en `pipeline_audit_log` (solo 2 warnings legítimos en `AMD`: `ZERO_VOLUME` el `2015-01-02` y rally real `+52.29%` el `2016-04-22`). `cargo check --workspace` y `cargo test --workspace` (5/5) limpios.
+* **Bloqueos activos:** Ninguno.
 
 ## Estado de Compuertas de Auditoría
-* [ ] **Compuerta 1 (Datos Crudos):** Pendiente (calendario NYSE, ajuste de *splits*, unicidad).
+* [x] **Compuerta 1 (Datos Crudos — Mercado OHLCV):** Aprobada para los 9 activos de `assets_metadata` (unicidad, integridad OHLCV, ajuste de *splits* y alineación de calendario NYSE verificados). Pendiente extender a series macro (FRED/VIX) y fundamentales (SEC EDGAR).
 * [ ] **Compuerta 2 (Point-in-Time y Features):** Pendiente (cero fuga de futuro, *warm-up* de 50 días, cero `NaN`).
 * [ ] **Compuerta 3 (Paridad PyTorch vs. ONNX en Rust):** Pendiente (Fase 3).
 
-## Siguiente Tarea Atómica (Sesión 2)
-1. Tras reiniciar el host, levantar `docker compose -f infra/docker-compose.yml up -d` y confirmar conexión a PostgreSQL/TimescaleDB en `localhost:5432`.
-2. Inicializar el workspace de Rust (`rust/Cargo.toml`) con los crates `shared-types` e `ingest-core`.
-3. Implementar el conector de ingesta de precios diarios hacia `raw_market_ohlcv` (Yahoo Finance / Stooq) y las validaciones iniciales de la Compuerta 1.
+## Siguiente Tarea Atómica (Sesión 3)
+1. Implementar en `ingest-core` el conector macroeconómico hacia `raw_macro_series` (FRED: `DGS10`, `FEDFUNDS`, `CPIAUCSL` con `release_date` Point-in-Time + VIX `^VIX` vía Yahoo/FRED).
+2. Implementar en `ingest-core` el conector de eventos fundamentales y calendario de *earnings* de NVDA hacia `fundamental_events` (SEC EDGAR CompanyFacts/Submissions con `filing_date` Point-in-Time).
+3. Ejecutar ingesta histórica real de macro y fundamentales, verificando filas y registro en `pipeline_audit_log`.
 
 ## Contexto Mínimo para la Próxima Sesión
-* Leer únicamente: `CURRENT_STATE.md`, `ARCHITECTURE.md` (secciones 2 y 3), `DECISIONS.md` (ADR-002 y ADR-004) e `infra/migrations/001_hypertables.sql`.
+* Leer únicamente: `CURRENT_STATE.md`, `DATA_CONTRACTS.md` (secciones 1.C y 1.D), `DECISIONS.md` (ADR-002), `infra/migrations/001_hypertables.sql` (`raw_macro_series`), `infra/migrations/002_metadata_and_audit.sql` (`fundamental_events`) y `rust/crates/ingest-core/src/main.rs`.

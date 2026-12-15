@@ -1,0 +1,77 @@
+\chapter{Motor de Simulación (\texttt{sim-engine}) y Gestión de Riesgo}
+\label{ch:sim_engine}
+
+\section{Diseño Determinista: Long-Only + Efectivo}
+El crate \code{sim-engine} (\code{rust/crates/sim-engine/}) implementa el simulador determinista de \textit{backtesting} y \textit{Paper Trading} definido en \textbf{ADR-007}. El portafolio (\code{portfolio.rs}) opera estrictamente en régimen \textbf{Long-Only + Efectivo}: nunca toma posiciones cortas (\code{shares >= 0}), nunca incurre en efectivo negativo (\code{cash >= 0}) y acota la exposición accionaria a $w_t \in [0.0, 1.0]$.
+
+Todas las barras OHLCV cargadas desde TimescaleDB (\code{raw\_market\_ohlcv}) o CSV se ajustan primero por \textit{splits} mediante \code{AdjustedBar::from\_raw} ($f_t = \text{adj\_close}_t / \text{close}_t$), garantizando que un desdoblamiento de acciones nunca dispare un \textit{Stop-Loss} falso.
+
+\section{Causalidad Temporal, Costos, \textit{Volatility Targeting} y \textit{Stop-Loss}}
+El bucle diario (\code{Simulator::run\_with\_predictions}) impone cuatro reglas estrictas de ejecución realista:
+
+\begin{enumerate}[leftmargin=1.5em]
+  \item \textbf{Ejecución causal al \code{open} de $t+1$:} la señal generada con los datos de cierre del día $t$ se encola como decisión pendiente y se ejecuta únicamente al precio de apertura ajustado (\code{bar.open}) de la sesión $t+1$. El \textit{benchmark} Buy \& Hold (\code{compute\_buy\_and\_hold}) entra exactamente en el mismo primer hueco ejecutable (\code{bars[1].open}) para garantizar una comparación justa.
+  \item \textbf{Comisiones y \textit{slippage} adverso:} por defecto (\code{SimConfig::default()}), capital inicial $\$100{,}000$, comisión proporcional de \textbf{5 bps} ($0.05\%$ del nocional operado) y deslizamiento adverso de \textbf{5 bps} ($0.05\%$) aplicado al precio de llenado:
+  \begin{equation}
+    P_{\text{exec}}^{\text{compra}} = P_{\text{ref}}\,(1 + s), \qquad
+    P_{\text{exec}}^{\text{venta}} = P_{\text{ref}}\,(1 - s), \qquad s = 0.0005.
+  \end{equation}
+  \item \textbf{Dimensionamiento por \textit{Volatility Targeting} (25\% anual):} si el \textit{Circuit Breaker} permite ejecutar y se cumplen las condiciones de entrada ($\text{dir\_prob}_t \ge 0.52$ y $\text{ret\_pred}_t > 0.0$), el peso objetivo se calcula con la volatilidad diaria predicha por el propio modelo:
+  \begin{equation}
+    \hat{\sigma}_{\text{ann},t} = \max(\text{vol\_pred}_t,\, 10^{-4})\cdot\sqrt{252}, \qquad
+    w_{\text{target},t} = \text{clip}\!\left(\frac{0.25}{\hat{\sigma}_{\text{ann},t}},\; 0.0,\; 1.0\right).
+  \end{equation}
+  Si no se cumple la condición de entrada (o el \textit{Circuit Breaker} está en \code{Tripped}), $w_{\text{target},t} = 0.0$ (liquidación total a efectivo). Para rebalanceos parciales entre pesos positivos se aplica una banda de tolerancia \code{rebalance\_band = 0.05} (5\%); las salidas totales a efectivo ($0.0$) ignoran la banda y se ejecutan de inmediato.
+  \item \textbf{\textit{Stop-Loss} (8\%) realista ante \textit{gaps} bajistas:} fijado en $P_{\text{stop}} = P_{\text{ancla}}\,(1 - 0.08)$, donde $P_{\text{ancla}}$ es el precio promedio de entrada (\code{avg\_entry\_price}) o el máximo histórico desde la entrada si se habilita \code{--trailing-stop}:
+  \begin{itemize}[leftmargin=1.2em]
+    \item \textbf{\textit{Gap} bajista en apertura (\code{bar.open < stop}):} liquida el 100\% al precio de apertura \code{bar.open} (con \textit{slippage} y comisión), nunca al precio teórico del \textit{stop}.
+    \item \textbf{Ruptura intradía (\code{bar.open >= stop} y \code{bar.low <= stop}):} liquida el 100\% al precio \code{stop} (con \textit{slippage} y comisión).
+  \end{itemize}
+\end{enumerate}
+
+\section{Resultados Históricos vs. Buy \& Hold e Interpretación Honesta}
+
+\begin{calloutdanger}{Advertencia Crítica: Reporte \textit{In-Sample} vs. Rendimiento Real}
+Al ejecutar \code{sim-engine} sobre el \textit{snapshot} completo \code{features\_v1.0\_2026-12.parquet} (\code{2015-03-17} $\to$ \code{2026-12-11}), el propio binario imprime explícitamente:
+\begin{center}
+\code{In-Sample Notice: YES — window overlaps v1.0.0 training data (cutoff 2026-12-11).}
+\end{center}
+Dado que Champion \code{v1.0.0} (\code{BM-02}) se entrenó sobre esa misma ventana histórica, las cifras de retorno compuesto y ratio de Sharpe de la Tabla~\ref{tab:sim_vs_bh} están \textbf{sesgadas al alza (\textit{in-sample})} y \textbf{NO representan una expectativa realista en producción}. Su valor consiste en auditar la mecánica determinista del motor de riesgo y en servir como referencia estructural antes de acumular sesiones estrictamente \textit{out-of-sample} posteriores a \code{2026-12-11}.
+\end{calloutdanger}
+
+La Tabla~\ref{tab:sim_vs_bh} presenta la salida exacta de \code{sim-engine} con configuración por defecto (\code{--snapshot-path artifacts/snapshots/features\_v1.0\_2026-12.parquet --model-dir artifacts/models/v1.0}).
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{Reporte determinista de \code{sim-engine} (\texttt{2015-03-17} a \texttt{2026-12-11}, 2{,}954 días hábiles, aviso \textit{in-sample}: \textbf{YES}).}
+  \label{tab:sim_vs_bh}
+  \begin{tabular}{@{}lrr@{}}
+    \toprule
+    \textbf{Métrica} & \textbf{Estrategia (Long+Cash)} & \textbf{Buy \& Hold (NVDA)} \\
+    \midrule
+    Capital Inicial & \$100{,}000.00 & \$100{,}000.00 \\
+    Patrimonio Final (\textit{in-sample}) & \$1{,}028{,}979{,}706.98 & \$22{,}839{,}215.37 \\
+    Retorno Total (\textit{in-sample}) & 1{,}028{,}879.71\% & 22{,}739.22\% \\
+    CAGR (\textit{in-sample}) & 119.99\% & 58.96\% \\
+    Volatilidad Anualizada & \textbf{23.51\%} & 49.45\% \\
+    Ratio de Sharpe (\textit{in-sample}) & 3.475 & 1.182 \\
+    \textit{Max Drawdown} & \textbf{$-$36.02\%} & $-$66.34\% \\
+    Ratio de Calmar (\textit{in-sample}) & 3.331 & 0.889 \\
+    \textit{Turnover} Anualizado & \textbf{42.04x} & 0.00x \\
+    Tiempo en Mercado & 65.13\% & 99.97\% \\
+    Operaciones Totales & 1{,}198 & 1 \\
+    Disparos de \textit{Stop-Loss} & 31 & 0 \\
+    Disparos de \textit{Circuit Breaker} & 0 & 0 \\
+    Comisiones Totales & \$54{,}911{,}598.28 & \$49.98 \\
+    Costo Total de \textit{Slippage} & \$54{,}911{,}763.45 & \$49.95 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Lectura de Ingeniería sobre Volatilidad y \textit{Turnover}}
+Más allá de los retornos \textit{in-sample}, la simulación arroja dos conclusiones técnicas valiosas y verificables:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \textbf{Control efectivo del riesgo:} el \textit{Volatility Targeting} mantuvo la volatilidad anualizada realizada en \textbf{23.51\%} (justo por debajo del objetivo del 25\%, reduciendo a menos de la mitad el 49.45\% de Buy \& Hold), recortó el \textit{Max Drawdown} de $-66.34\%$ a $-36.02\%$ y activó el \textit{Stop-Loss} en 31 episodios adversos.
+  \item \textbf{Alerta operativa sobre el \textit{Turnover} (42.04x):} la estrategia ejecutó 1{,}198 operaciones en 2{,}954 sesiones (rotación anualizada de $42.04\times$), generando casi $\$109.8\text{M}$ combinados en comisiones y \textit{slippage} sobre el patrimonio compuesto. En operación \textit{out-of-sample} real —donde la ventaja predictiva es modesta ($\text{MCC} \approx +0.075$)— un \textit{turnover} tan elevado erosionaría el alfa. Por ello, introducir histéresis de salida o periodos mínimos de tenencia constituye una prioridad clara para \texttt{v1.1}.
+\end{enumerate}

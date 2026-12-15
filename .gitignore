@@ -26,3 +26,12 @@ artifacts/models/**/*.onnx
 .DS_Store
 *.swp
 *.swo
+
+# LaTeX auxiliary build files
+*.aux
+*.log
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz

@@ -1,0 +1,72 @@
+\chapter{Monitor TUI (\texttt{tui-monitor}) y Guía de Operación}
+\label{ch:tui_operacion}
+
+\section{Dashboard en Terminal \texttt{tui-monitor}}
+El crate \code{tui-monitor} (\code{rust/crates/tui-monitor/}) provee un tablero interactivo de bajo consumo construido con \code{ratatui 0.29} y \code{crossterm 0.28}. Está diseñado bajo el principio de \textbf{degradación elegante}: si TimescaleDB está apagado o \code{DATABASE\_URL} no está configurado, nunca entra en \textit{panic}; marca el indicador de BD en \code{OFFLINE} o \code{NO DB URL} y continúa mostrando la señal diaria ONNX y el reporte de \textit{drift} directamente desde el \textit{snapshot} Parquet local.
+
+\subsection{Paleta Visual Catppuccin Latte}
+El archivo \code{theme.rs} aplica explícitamente la paleta clara \textbf{Catppuccin Latte} en valores RGB exactos (coherente con este documento):
+\begin{itemize}[leftmargin=1.5em]
+  \item Fondo principal \code{Base} (\code{\#EFF1F5}), encabezados/pies \code{Mantle} (\code{\#E6E9EF}), texto \code{Text} (\code{\#4C4F69}), acento activo \code{Blue} (\code{\#1E66F5}).
+  \item Semáforo semántico: \code{Green} (\code{\#40A02B}) para estado \code{HEALTHY} / retornos positivos; \code{Yellow} (\code{\#DF8E1D}) y \code{Peach} (\code{\#FE640B}) para \code{WARNING} y alertas de \textit{drift}; \code{Red} (\code{\#D20F39}) para \code{TRIPPED}, fallos o retornos negativos; \code{Lavender} (\code{\#7287FD}) para la curva \textit{benchmark} Buy \& Hold.
+\end{itemize}
+
+\subsection{Estructura de las 3 Pestañas y Atajos de Teclado}
+La barra superior muestra versión de modelo, versión de \textit{Feature Set}, tamaño de ventana $W$, estado de TimescaleDB y semáforo global del \textit{Circuit Breaker}. El contenido se organiza en tres pestañas:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \textbf{\code{1:Resumen} (\code{Overview}):} vista ejecutiva de cuatro cuadrantes: (a) \textit{Salud del Pipeline} (\code{pipeline\_audit\_log} ordenado por \code{COALESCE(finished\_at, started\_at) DESC} con columna \code{Módulo} de ancho mínimo 30), (b) \textit{Señal Diaria ($t+5$) \& Circuit Breaker} (fecha, precio de cierre, \code{dir\_prob}, \code{ret\_pred}, \code{vol\_pred}, peso objetivo y resumen \code{max PSI}/\code{max KS}), (c) gráfico de curva de capital Estrategia vs. Buy \& Hold, y (d) tabla comparativa de métricas clave.
+  \item \textbf{\code{2:Señales \& Drift} (\code{SignalsAndDrift}):} detalle de la señal diaria, lista estructurada de razones activas del \textit{Circuit Breaker} y tabla desplazable con las 38 \textit{features} evaluadas en la ventana reciente (\code{--drift-window 60} por defecto) mostrando \code{PSI}, \code{KS} y $p$-valor. Cabe señalar que la simulación histórica de la pestaña 3 usa \code{drift\_window = None} (alineada con \code{sim-engine}) para no confundir el cambio secular de NVDA de 2015--2026 con un disparo operativo en vivo.
+  \item \textbf{\code{3:Portafolio \& Auditoría} (\code{PortfolioAndAudit}):} curva de capital, tabla comparativa con advertencia explícita de solapamiento \textit{in-sample} (corte \code{2026-12-11}), registro de operaciones recientes (\code{trades}) y bitácora completa de \code{pipeline\_audit\_log}.
+\end{enumerate}
+
+\textbf{Atajos de teclado} (\code{app.rs}): \code{Tab}/\code{Shift+Tab} o \code{1}, \code{2}, \code{3} (y flechas \code{←}/\code{→}) cambian de pestaña; \code{j}/\code{k} (o \code{↓}/\code{↑}) desplazan las tablas; \code{g}/\code{Home} reinicia el \textit{scroll}; \code{r} recarga datos en vivo desde TimescaleDB, Parquet y ONNX; \code{q}, \code{Esc} o \code{Ctrl+C} salen restaurando la terminal.
+
+\section{Instalación desde Cero}
+\textbf{Requisitos previos:} Rust (edición 2021, \code{cargo} y \code{clippy}), Docker + Docker Compose y, únicamente para reentrenamiento, Python $\ge 3.11$.
+
+\begin{lstlisting}[language=bash, caption={Instalación inicial del entorno local y arranque de TimescaleDB.}]
+# 1. Configurar variables de entorno (.env)
+cp .env.example .env
+# Editar .env y definir:
+#   FRED_API_KEY=<clave_gratuita_FRED>
+#   SEC_EDGAR_USER_AGENT="TuNombre tu_correo@ejemplo.com"
+
+# 2. Levantar TimescaleDB (aplica migraciones SQL automaticamente)
+docker compose -f infra/docker-compose.yml up -d
+
+# 3. (Opcional) Entorno Python para entrenamiento y exportacion ONNX
+python3 -m venv python/.venv
+python/.venv/bin/pip install -e "python[dev]"
+\end{lstlisting}
+
+\section{Operación Diaria con \texttt{scripts/run\_daily.sh}}
+El script \code{scripts/run\_daily.sh} (\code{set -euo pipefail}) encadena de forma idempotente las cuatro etapas del Plano de Ejecución en Rust: \code{ingest-core --mode all} $\to$ \code{feature-engine --export-snapshot --overwrite-snapshot} $\to$ \code{sim-engine} $\to$ \code{tui-monitor} (opcional), autodetectando el \textit{snapshot} Parquet más reciente en \code{artifacts/snapshots/}.
+
+\begin{lstlisting}[language=bash, caption={Modos principales de ejecución de \code{scripts/run\_daily.sh}.}]
+# Flujo diario completo (ingesta + features + snapshot Parquet + simulacion)
+./scripts/run_daily.sh
+
+# Omitir ingesta externa (offline o recalculo sobre datos ya en BD)
+./scripts/run_daily.sh --skip-ingest
+
+# Modo optimizado --release y apertura automatica del dashboard TUI
+./scripts/run_daily.sh --release --open-tui
+
+# Ventana estrictamente out-of-sample (posterior al cutoff v1.0.0)
+./scripts/run_daily.sh --skip-ingest --sim-start-date 2026-12-12
+
+# Salida estructurada en JSON para integraciones externas
+./scripts/run_daily.sh --skip-ingest --skip-features --json
+\end{lstlisting}
+
+Otras opciones admitidas: \code{--skip-features}, \code{--skip-sim}, \code{--model-dir <DIR>}, \code{--snapshot-dir <DIR>}, \code{--snapshot-path <FILE>}, \code{--ingest-start-date <DATE>} y \code{--sim-end-date <DATE>}.
+
+\section{Protocolo de Reentrenamiento Trimestral (\texttt{v1.0} \texorpdfstring{$\rightarrow$}{->} \texttt{v1.1})}
+Siguiendo \textbf{ADR-007} (sin \textit{online learning}), la actualización de modelos se ejecuta de forma controlada cada trimestre o ante una alerta sostenida de \textit{Concept Drift} bajo esquema \textit{Champion vs. Challenger}:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \textbf{Congelar nuevo \textit{snapshot} Parquet:} ejecutar \code{ingest-core} y \code{feature-engine --export-snapshot} verificando Compuerta 1 y Compuerta 2 (\code{PASSED}).
+  \item \textbf{Evaluar \textit{Walk-Forward} en Python:} correr \code{benchmark\_suite.py} y \code{nn\_trainer.py} sobre el nuevo \textit{snapshot} y registrar los resultados en \code{docs/memory/EXPERIMENTS.md}.
+  \item \textbf{Aplicar compuerta de promoción (ADR-005):} promover el candidato ganador únicamente si supera al Champion vigente bajo los criterios de MCC, MAE/IC, volatilidad y consistencia ($\ge 60\%$ de pliegues).
+  \item \textbf{Exportar y validar Compuerta 3:} generar \code{artifacts/models/v1.1/\{model.onnx, manifest.json, parity\_reference.json\}} con \code{model\_exporter.py} y ejecutar \code{cargo test -p inference-runtime} comprobando paridad $\le 10^{-4}$.
+  \item \textbf{Desplegar en ejecución diaria:} apuntar \code{./scripts/run\_daily.sh --model-dir artifacts/models/v1.1} y actualizar la fecha de corte \textit{in-sample} en la bitácora operativa.
+\end{enumerate}

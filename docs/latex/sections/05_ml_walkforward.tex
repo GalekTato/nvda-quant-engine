@@ -1,0 +1,126 @@
+\chapter{Plano de Entrenamiento, Validación Walk-Forward y Selección de Modelo}
+\label{ch:ml_walkforward}
+
+\section{Validación Walk-Forward Expansiva con Purga de 5 Días}
+En series temporales financieras, la validación cruzada aleatoria (\textit{k-fold} estándar) es inválida porque mezcla pasado y futuro y filtra información a través de etiquetas solapadas. Siguiendo \textbf{ADR-006}, \code{python/src/data\_loader.py} implementa un esquema \textbf{Walk-Forward expansivo} sobre las 2{,}949 filas etiquetadas del \textit{snapshot} \code{features\_v1.0\_2026-12.parquet}:
+
+\begin{itemize}[leftmargin=1.5em]
+  \item \textbf{Geometría de ventanas:} entrenamiento inicial de \code{train\_size = 756} días hábiles ($\approx 3$ años) que crece en cada paso (\code{expanding = True}); validación de \code{val\_size = 126} días ($\approx 6$ meses); prueba fuera de muestra de \code{test\_size = 63} días ($\approx 1$ trimestre) con avance trimestral \code{step\_size = 63}.
+  \item \textbf{Purga obligatoria de 5 días hábiles (\code{purge\_gap = 5}):} entre el final de \textit{Train} y el inicio de \textit{Val}, así como entre \textit{Val} y \textit{Test}, se descartan 5 sesiones para impedir que el horizonte $t+5$ de una etiqueta de entrenamiento invada la ventana siguiente.
+  \item \textbf{Cobertura real:} produce exactamente \textbf{32 pliegues trimestrales} que cubren la ventana \textit{out-of-sample} desde \code{2018-09-28} hasta \code{2026-10-07}.
+  \item \textbf{Aislamiento de \code{RobustScaler}:} en cada pliegue $k$, la mediana (\code{center\_}) y el rango intercuartílico (\code{scale\_}) se ajustan \textbf{exclusivamente sobre \textit{Train}} y luego se aplican sin reajuste a \textit{Val} y \textit{Test}.
+\end{itemize}
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{\textwidth}{!}{%
+  \begin{tikzpicture}[
+    font=\sffamily\footnotesize,
+    train/.style={rectangle, fill=ctpBlue!22, draw=ctpBlue, thick, minimum height=0.62cm, text=ctpText},
+    purge/.style={rectangle, fill=ctpRed!25, draw=ctpRed, thick, minimum height=0.62cm, text=ctpRed, font=\sffamily\scriptsize\bfseries},
+    val/.style={rectangle, fill=ctpYellow!25, draw=ctpYellow, thick, minimum height=0.62cm, text=ctpText},
+    test/.style={rectangle, fill=ctpGreen!25, draw=ctpGreen, thick, minimum height=0.62cm, text=ctpText}
+  ]
+    % Fold 0
+    \node[anchor=east, font=\sffamily\footnotesize\bfseries, text=ctpText] at (-0.2, 2.2) {Pliegue 0:};
+    \node[train, anchor=west, minimum width=5.0cm] (t0) at (0, 2.2) {Train (756d, $\approx$3a) + Fit RobustScaler};
+    \node[purge, anchor=west, minimum width=0.55cm] (p0a) at (5.05, 2.2) {5d};
+    \node[val, anchor=west, minimum width=1.6cm] (v0) at (5.65, 2.2) {Val (126d)};
+    \node[purge, anchor=west, minimum width=0.55cm] (p0b) at (7.30, 2.2) {5d};
+    \node[test, anchor=west, minimum width=1.35cm] (s0) at (7.90, 2.2) {Test (63d)};
+
+    % Fold 1
+    \node[anchor=east, font=\sffamily\footnotesize\bfseries, text=ctpText] at (-0.2, 1.3) {Pliegue 1:};
+    \node[train, anchor=west, minimum width=5.8cm] (t1) at (0, 1.3) {Train expansivo (819d) + Fit RobustScaler};
+    \node[purge, anchor=west, minimum width=0.55cm] (p1a) at (5.85, 1.3) {5d};
+    \node[val, anchor=west, minimum width=1.6cm] (v1) at (6.45, 1.3) {Val (126d)};
+    \node[purge, anchor=west, minimum width=0.55cm] (p1b) at (8.10, 1.3) {5d};
+    \node[test, anchor=west, minimum width=1.35cm] (s1) at (8.70, 1.3) {Test (63d)};
+
+    % Ellipsis
+    \node[text=ctpSubtext0, font=\sffamily\bfseries] at (5.5, 0.65) {$\vdots$ \quad (avance trimestral de 63 días hábiles) \quad $\vdots$};
+
+    % Fold 31
+    \node[anchor=east, font=\sffamily\footnotesize\bfseries, text=ctpText] at (-0.2, 0.0) {Pliegue 31:};
+    \node[train, anchor=west, minimum width=8.6cm] (t31) at (0, 0.0) {Train expansivo (2{,}709d) + Fit RobustScaler};
+    \node[purge, anchor=west, minimum width=0.55cm] (p31a) at (8.65, 0.0) {5d};
+    \node[val, anchor=west, minimum width=1.6cm] (v31) at (9.25, 0.0) {Val (126d)};
+    \node[purge, anchor=west, minimum width=0.55cm] (p31b) at (10.90, 0.0) {5d};
+    \node[test, anchor=west, minimum width=1.35cm] (s31) at (11.50, 0.0) {Test (63d)};
+
+    % Leyenda
+    \node[anchor=west, font=\sffamily\scriptsize, text=ctpSubtext0] at (0, -0.75) {Ventana OOS total cubierta por los 32 bloques Test: \texttt{2018-09-28} $\rightarrow$ \texttt{2026-10-07}. Purga en rojo = brecha de 5 sesiones para evitar solapamiento $t+5$.};
+  \end{tikzpicture}%
+  }
+  \caption{Esquema de validación Walk-Forward expansiva de 32 pliegues trimestrales con purga de 5 días hábiles y escalado aislado en Train (ADR-006).}
+  \label{fig:walk_forward}
+\end{figure}
+
+\section{Por qué MCC Frente a Accuracy en Activos con Deriva Alcista}
+Durante la última década, \code{NVDA} presentó una fuerte tendencia alcista estructural, por lo que más de la mitad de las ventanas de 5 días cierran en positivo. Si se evaluara el clasificador direccional con \textit{Accuracy}, un modelo trivial que predice constantemente ``sube'' ($\hat{y}_t = 1$ siempre) obtendría una exactitud engañosa superior al 55--60\% sin poseer ninguna habilidad discriminativa.
+
+El \textbf{Coeficiente de Correlación de Matthews (MCC)} resuelve este sesgo al combinar las cuatro celdas de la matriz de confusión ($TP, TN, FP, FN$):
+\begin{equation}
+  \text{MCC} = \frac{TP \cdot TN - FP \cdot FN}{\sqrt{(TP + FP)(TP + FN)(TN + FP)(TN + FN)}} \in [-1, +1].
+\end{equation}
+Un clasificador constante (\code{BM-00}) obtiene exactamente $\text{MCC} = 0.0000$. Cualquier valor positivo sostenido en 32 pliegues refleja discriminación real tanto en sesiones alcistas como bajistas.
+
+\section{Escalera de Benchmarks y Arquitectura de \texttt{NN-01}}
+
+El módulo \code{python/src/benchmark\_suite.py} construye tres pisos crecientes de complejidad:
+\begin{itemize}[leftmargin=1.5em]
+  \item \textbf{\code{BM-00} (Nivel 0 — Naïve / Buy \& Hold):} dirección constante $+1$; retorno igual a la media de \textit{Train}; volatilidad igual a la persistencia de \code{nvda\_realized\_vol\_5d}.
+  \item \textbf{\code{BM-01} (Nivel 1 — Lineal):} \code{LogisticRegression} ($C \in \{0.01, 0.1, 1.0\}$ seleccionado en \textit{Val} por MCC) para dirección, y \code{HuberRegressor} ($\alpha \in \{0.01, 0.1, 1.0, 10.0\}$ seleccionado por MAE) para retorno y volatilidad.
+  \item \textbf{\code{BM-02} (Nivel 2 — \code{HistGradientBoosting}):} triplete independiente de \code{HistGradientBoostingClassifier} y dos \code{HistGradientBoostingRegressor} (\code{loss="absolute\_error"}, \code{max\_iter=200}, \code{learning\_rate=0.05}, \code{min\_samples\_leaf=20}) ajustando $(\text{max\_depth}, \lambda_{L2}) \in \{(3, 1.0), (5, 1.0), (3, 5.0)\}$ en \textit{Val}.
+\end{itemize}
+
+Por su parte, \code{python/src/nn\_trainer.py} implementa la red neuronal multi-tarea candidata \textbf{\code{NN-01}} (\code{MultiTaskGRUAttn}):
+\begin{itemize}[leftmargin=1.5em]
+  \item \textbf{Entrada secuencial causal:} tensores 3D de forma $(B, W=20, F=38)$ normalizados con \code{LayerNorm(38)}.
+  \item \textbf{Codificador temporal:} GRU de 2 capas (\code{hidden\_dim=48}, \code{dropout=0.25}) seguida de \textbf{Atención Temporal aditiva} (\code{TemporalAttention}: $\text{softmax}(w^\top \tanh(W_p h_t))$) que resume los 20 pasos en un vector de contexto $c$.
+  \item \textbf{Fusión y 3 cabezas:} concatena $[c,\, h_W] \in \mathbb{R}^{96}$, aplica \code{Linear(96->48)} + \code{LayerNorm} + \code{SiLU} + \code{Dropout(0.25)} y ramifica en:
+  \begin{enumerate}[leftmargin=1.5em]
+    \item \code{dir\_head}: logit entrenado con \code{BCEWithLogitsLoss} (sigmoide en inferencia ONNX).
+    \item \code{ret\_head}: salida lineal entrenada con \code{HuberLoss} ($\delta = 0.05$).
+    \item \code{vol\_head}: $\text{Softplus}(z) + 10^{-6}$ entrenada con \code{PinballLoss} ($q = 0.5$).
+  \end{enumerate}
+  \item \textbf{Balanceo multi-tarea (\textit{Uncertainty Weighting} de Kendall et al.):} aprende tres varianzas logarítmicas $s_{\text{dir}}, s_{\text{ret}}, s_{\text{vol}}$ (inicializadas en $[0.0, -5.0, -4.5]$ y acotadas a $[-10, 4]$):
+  \begin{equation}
+    \mathcal{L}_{\text{total}} = e^{-s_{\text{dir}}}\mathcal{L}_{\text{dir}} + \tfrac{1}{2}s_{\text{dir}} + \tfrac{1}{2}e^{-s_{\text{ret}}}\mathcal{L}_{\text{ret}} + \tfrac{1}{2}s_{\text{ret}} + \tfrac{1}{2}e^{-s_{\text{vol}}}\mathcal{L}_{\text{vol}} + \tfrac{1}{2}s_{\text{vol}}.
+  \end{equation}
+  Entrenada con AdamW (\code{lr=1e-3}, \code{weight\_decay=1e-2}, \code{batch\_size=64}, \code{max\_epochs=60}, \code{patience=10}, \code{grad\_clip=1.0}, semilla fija \code{42}).
+\end{itemize}
+
+\section{Resultados Out-of-Sample y Promoción de \texttt{BM-02} por Parsimonia}
+
+La Tabla~\ref{tab:walkforward_results} recoge los resultados oficiales registrados en \code{docs/memory/EXPERIMENTS.md} sobre los 32 pliegues \textit{out-of-sample} (media $\pm$ desviación estándar).
+
+\begin{table}[htbp]
+  \centering
+  \footnotesize
+  \caption{Comparativa \textit{out-of-sample} en 32 pliegues Walk-Forward (\texttt{2018-09-28} a \texttt{2026-10-07}, purga de 5 días). Fuente: \code{docs/memory/EXPERIMENTS.md}.}
+  \label{tab:walkforward_results}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}llcccc@{}}
+    \toprule
+    \textbf{Run ID} & \textbf{Modelo} & \textbf{MCC (Dir)} & \textbf{MAE (Ret)} & \textbf{Spearman IC (Ret)} & \textbf{MAE (Vol)} \\
+    \midrule
+    \code{BM-00} & Nivel 0: Naïve / Buy \& Hold & $+0.0000 \pm 0.0000$ & $0.05204 \pm 0.01698$ & $+0.0000 \pm 0.0000$ & $0.01346 \pm 0.00482$ \\
+    \code{BM-01} & Nivel 1: Logistic / Huber & $+0.0096 \pm 0.1623$ & $0.07304 \pm 0.03854$ & $+0.1422 \pm 0.2327$ & $0.01197 \pm 0.00626$ \\
+    \rowcolor{ctpGreen!12}
+    \code{BM-02} & \textbf{Nivel 2: HistGradientBoosting} & $\mathbf{+0.0747 \pm 0.1421}$ & $0.06207 \pm 0.03146$ & $+0.1228 \pm 0.1800$ & $\mathbf{0.01151 \pm 0.00541}$ \\
+    \code{NN-01} & PyTorch: GRU + Attn ($W=20$) & $-0.0309 \pm 0.1228$ & $0.06151 \pm 0.02528$ & $+0.1063 \pm 0.2167$ & $0.01194 \pm 0.00579$ \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
+
+\begin{calloutinfo}{Decisión de Promoción: Champion \texttt{v1.0.0} = \texttt{BM-02} (ADR-005)}
+Bajo las reglas de promoción de \textbf{ADR-005} (\textit{principio de parsimonia}), la red neuronal \code{NN-01} fue \textbf{rechazada} frente a \code{BM-02} por tres incumplimientos objetivos:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \textbf{Consistencia insuficiente:} \code{NN-01} solo ganó en \textbf{7 de 32 pliegues (21.9\%)}, muy por debajo del umbral exigido de $\ge 60\%$.
+  \item \textbf{Señal direccional negativa:} obtuvo $\text{MCC} = -0.0309$ (inferior al mínimo $0.05$ y muy por debajo de $\text{BM-02} + 0.03$).
+  \item \textbf{Mejora marginal en retorno:} redujo el MAE de retorno solo un $0.91\%$ frente a \code{BM-02} (por debajo del requisito de $3\%$--$5\%$) y perdió en Spearman IC ($+0.1063$ vs. $+0.1228$) y en volatilidad ($0.01194$ vs. $0.01151$, con pérdida Pinball $0.00597$).
+\end{enumerate}
+Por el contrario, \code{BM-02} alcanzó $\text{MCC} = +0.0747$ ($> 0.05$), $\text{Spearman IC} = +0.1228$ ($> 0.05$) y redujo el MAE de volatilidad en un \textbf{14.5\%} frente a la persistencia de \code{BM-00}. En consecuencia, \code{BM-02} fue promovido como \textbf{Champion \texttt{v1.0.0}} y exportado a ONNX con la misma interfaz unificada (\code{window\_size = 1}).
+\end{calloutinfo}

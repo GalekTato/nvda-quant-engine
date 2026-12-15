@@ -1,0 +1,93 @@
+\chapter{Apéndices: Pruebas, Estructura del Repositorio y Roadmap}
+\label{ch:apendices}
+
+\section{Suite de Pruebas Automatizadas y Calidad de Código}
+El cierre de \texttt{v1.0.0} exige cero advertencias en análisis estático (\code{clippy -D warnings}) y el 100\% de las pruebas en verde en ambos planos (Rust y Python). La Tabla~\ref{tab:pruebas} resume el estado verificado directamente sobre el repositorio.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{Resumen de la suite de pruebas automatizadas y verificación estática en \texttt{v1.0.0}.}
+  \label{tab:pruebas}
+  \begin{tabular}{@{}p{0.25\textwidth}p{0.16\textwidth}p{0.14\textwidth}p{0.37\textwidth}@{}}
+    \toprule
+    \textbf{Módulo / Herramienta} & \textbf{Tipo} & \textbf{Resultado} & \textbf{Cobertura principal} \\
+    \midrule
+    \code{ingest-core} & Unitarias & \textcolor{ctpGreen}{\textbf{9 / 9}} & Parsers Yahoo/Stooq, ALFRED \textit{vintages}, SEC 10-Q sin YTD y reglas de Compuerta 1. \\
+    \code{feature-engine} & Unitarias & \textcolor{ctpGreen}{\textbf{7 / 7}} & Ajuste OHLC, cálculo PIT, Compuerta 2 contrafactual y exportación Parquet inmutable. \\
+    \code{inference-runtime} & Unit. + Integ. & \textcolor{ctpGreen}{\textbf{11 / 11}} & \code{RobustScaler}, KS/PSI, \textit{Circuit Breaker} (8 unit.) + paridad Compuerta 3 sobre 126 muestras reales (3 integ.). \\
+    \code{sim-engine} & Integración & \textcolor{ctpGreen}{\textbf{4 / 4}} & \textit{Split} 10-por-1, \textit{Stop-Loss} intradía vs. \textit{gap}, \textit{Circuit Breaker} + \textit{Vol Targeting} y determinismo E2E. \\
+    \code{tui-monitor} & Integración & \textcolor{ctpGreen}{\textbf{5 / 5}} & Renderizado de las 3 pestañas, navegación por teclado y modo degradado sin BD. \\
+    \code{cargo clippy} & Linter Rust & \textcolor{ctpGreen}{\textbf{0 warnings}} & \code{--workspace --all-targets -- -D warnings}. \\
+    \code{pytest (python/tests)} & Unit. + Integ. & \textcolor{ctpGreen}{\textbf{13 / 13}} & \code{data\_loader} (purga 5d, \code{RobustScaler} aislado), \code{nn\_trainer}, exportación ONNX y paridad ORT. \\
+    \midrule
+    \textbf{Total pruebas} & \textbf{Rust + Python} & \textcolor{ctpGreen}{\textbf{49 / 49}} & \textbf{36 pruebas en Rust + 13 pruebas en Python.} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Comandos de verificación rápida desde la raíz del repositorio:
+\begin{lstlisting}[language=bash, caption={Comandos de auditoría de código y ejecución de pruebas.}]
+cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+cargo test --manifest-path rust/Cargo.toml --workspace
+python/.venv/bin/pytest python/tests -v
+\end{lstlisting}
+
+\section{Árbol de Directorios del Repositorio}
+\begin{lstlisting}[caption={Estructura de directorios y archivos principales de \texttt{nvda-quant-engine v1.0.0}.}]
+nvda-quant-engine/
+|-- .env.example                     # Plantilla de credenciales (BD, FRED, SEC)
+|-- README.md                        # Guia operativa rapida
+|-- artifacts/
+|   |-- models/v1.0/                 # Champion v1.0.0 (BM-02)
+|   |   |-- model.onnx               # Grafo congelado (ignorado en git)
+|   |   |-- manifest.json            # Contrato scaler + drift_baseline + metricas
+|   |   \-- parity_reference.json    # 126 muestras reales para Compuerta 3
+|   \-- snapshots/
+|       \-- features_v1.0_2026-12.parquet  # 2,954 filas validas, Zstd (ignorado en git)
+|-- docs/
+|   |-- latex/                       # Documentacion tecnica integral (este documento)
+|   |   |-- main.tex
+|   |   \-- sections/01_..09_.tex
+|   \-- memory/                      # Memoria viva del proyecto
+|       |-- ARCHITECTURE.md
+|       |-- CURRENT_STATE.md
+|       |-- DATA_CONTRACTS.md
+|       |-- DECISIONS.md
+|       \-- EXPERIMENTS.md
+|-- infra/
+|   |-- docker-compose.yml           # TimescaleDB (PostgreSQL 16)
+|   \-- migrations/
+|       |-- 001_hypertables.sql
+|       \-- 002_metadata_and_audit.sql
+|-- python/                          # Plano de Entrenamiento
+|   |-- pyproject.toml
+|   |-- src/
+|   |   |-- data_loader.py           # Walk-Forward (32 pliegues, purga 5d)
+|   |   |-- benchmark_suite.py       # BM-00, BM-01, BM-02
+|   |   |-- nn_trainer.py            # NN-01 (GRU + Atencion + Uncertainty Weighting)
+|   |   \-- model_exporter.py        # Exportacion ONNX + manifest.json + paridad
+|   \-- tests/
+|       |-- test_data_loader.py
+|       \-- test_nn_and_export.py
+|-- rust/                            # Plano de Ejecucion (100% Rust)
+|   |-- Cargo.toml
+|   \-- crates/
+|       |-- shared-types/
+|       |-- ingest-core/
+|       |-- feature-engine/
+|       |-- inference-runtime/
+|       |-- sim-engine/
+|       \-- tui-monitor/
+\-- scripts/
+    \-- run_daily.sh                 # Orquestador diario E2E
+\end{lstlisting}
+
+\section{Roadmap Sugerido para \texttt{v1.1}}
+Con la versión \texttt{v1.0.0} cerrada y verificada de extremo a extremo, las líneas de evolución de mayor impacto para \texttt{v1.1} (alineadas con \code{docs/memory/CURRENT\_STATE.md} y los hallazgos de simulación) son:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \textbf{Persistencia de \textit{Paper Trading} en vivo (\textit{out-of-sample}):} crear tablas relacionales en TimescaleDB (\code{paper\_signals}, \code{paper\_orders}, \code{paper\_equity\_daily}) para registrar cada señal diaria posterior a \code{2026-12-11} y construir un historial auditable estrictamente fuera de muestra.
+  \item \textbf{Control de \textit{Turnover} en \code{sim-engine}:} incorporar histéresis de salida (umbral de salida menor al de entrada), periodo mínimo de tenencia coherente con el horizonte $t+5$ o suavizado exponencial de señal para reducir la rotación anualizada ($42.04\times$) y los costos de fricción.
+  \item \textbf{Automatización \textit{Champion vs. Challenger} ante \textit{Concept Drift}:} incorporar detectores secuenciales de degradación de error (Page-Hinkley / ADWIN sobre el error realizado a $t+5$) que disparen automáticamente el flujo de evaluación trimestral en Python.
+  \item \textbf{Enriquecimiento de señales fundamentales y noticias:} explotar la columna \code{JSONB} ya preparada en TimescaleDB para incorporar sorpresas de consenso reales, volumen de opciones o sentimiento de noticias \textit{Point-in-Time}, manteniendo la disciplina de las 3 Compuertas de Calidad.
+\end{enumerate}

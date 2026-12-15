@@ -1,97 +1,68 @@
 # NVDA Quant Engine (`v1.0.0`)
 
-Motor cuantitativo determinista para **NVDA** con horizonte semanal (**t+5**, enfoque multi-tarea: dirección, retorno logarítmico y volatilidad) y control estricto *Point-in-Time*.
+Motor cuantitativo determinista **End-of-Day** para **NVDA** (horizonte semanal **$t+5$**, multi-tarea: dirección, retorno logarítmico y volatilidad) con control estricto *Point-in-Time*.
 
-La arquitectura separa estrictamente dos planos desacoplados ([ARCHITECTURE.md](docs/memory/ARCHITECTURE.md), [DECISIONS.md](docs/memory/DECISIONS.md)):
-* **Plano de Ejecución (100% Rust — `rust/crates/`):** `shared-types`, `ingest-core`, `feature-engine`, `inference-runtime`, `sim-engine` y `tui-monitor`.
-* **Plano de Entrenamiento (Python — `python/src/`):** *benchmarks* en `scikit-learn`, entrenamiento PyTorch *Walk-Forward* con purga de 5 días y exportación a `model.onnx` + `manifest.json`.
+- **Plano de Ejecución (`100% Rust`):** ingesta (Yahoo/Stooq, FRED ALFRED, SEC EDGAR), 38 *features* PIT, exportación Parquet, inferencia ONNX (`ort`), detección de *drift* KS/PSI, *Circuit Breakers*, simulador *Long-Only + Efectivo* y dashboard TUI (`ratatui`, Catppuccin Latte).
+- **Plano de Entrenamiento (`Python`):** validación *Walk-Forward* (32 pliegues, purga de 5 días), *benchmarks* `scikit-learn` vs. PyTorch (`GRU + Atención`) y exportación `model.onnx` + `manifest.json`.
+- **Champion `v1.0.0`:** `BM-02` (`HistGradientBoosting`, OOS MCC `+0.0747`, Spearman IC `+0.1228`, paridad Rust/Python `<= 1.788e-7`).
+
+> **Aviso:** Sistema de investigación y *Paper Trading* determinista (*End-of-Day*). **No opera dinero real.** Las simulaciones previas al corte `2026-12-11` solapan datos de entrenamiento (*in-sample*).
 
 ---
 
-## Requisitos Previos
+## Requisitos
 
-* **Rust** (edición 2021, `cargo` y `clippy`).
-* **Docker + Docker Compose** para PostgreSQL / TimescaleDB.
-* Archivo `.env` en la raíz del repositorio basado en [`.env.example`](.env.example):
+- **Rust** (edición 2021, `cargo`, `clippy`)
+- **Docker + Docker Compose** (PostgreSQL 16 + TimescaleDB)
+- *(Opcional, solo reentrenamiento)* **Python >= 3.11**
+
+---
+
+## Inicio Rápido
 
 ```bash
+# 1. Configurar credenciales (.env)
 cp .env.example .env
-# Configurar FRED_API_KEY y SEC_EDGAR_USER_AGENT para ingesta externa
-```
+# Definir FRED_API_KEY y SEC_EDGAR_USER_AGENT en .env
 
----
-
-## 1. Levantar TimescaleDB
-
-```bash
+# 2. Levantar TimescaleDB (aplica migraciones SQL automáticamente)
 docker compose -f infra/docker-compose.yml up -d
-```
 
-Las migraciones SQL en `infra/migrations/` se aplican automáticamente al inicializar el contenedor.
+# 3. Ejecutar pipeline diario E2E (ingesta -> features -> simulación)
+./scripts/run_daily.sh
+```
 
 ---
 
-## 2. Ejecución Diaria End-to-End
-
-El script [`scripts/run_daily.sh`](scripts/run_daily.sh) encadena todo el Plano de Ejecución en Rust (`ingest-core` → `feature-engine` → `sim-engine` → opcional `tui-monitor`):
+## Comandos Útiles
 
 ```bash
-# Flujo diario completo (ingesta + features + snapshot Parquet + simulación)
-./scripts/run_daily.sh
-
-# Omitir ingesta externa (útil offline o para recalcular sobre datos ya en BD)
+# Ejecutar sin ingesta externa (offline / datos ya en BD)
 ./scripts/run_daily.sh --skip-ingest
 
-# Ejecutar en modo --release y abrir el monitor TUI al terminar
+# Modo --release y abrir dashboard TUI al terminar
 ./scripts/run_daily.sh --release --open-tui
 
-# Evaluar una ventana estrictamente out-of-sample (posterior al cutoff de v1.0.0)
+# Evaluar ventana estrictamente out-of-sample (post-cutoff v1.0.0)
 ./scripts/run_daily.sh --skip-ingest --sim-start-date 2026-12-12
-```
 
-Consulta todas las opciones con `./scripts/run_daily.sh --help`.
-
----
-
-## 3. Ejecución Manual por Módulo (Rust)
-
-```bash
-# 1) Ingesta (OHLCV, FRED ALFRED/VIX y SEC EDGAR Point-in-Time)
-cargo run --manifest-path rust/Cargo.toml --bin ingest-core -- --mode all
-
-# 2) Features Point-in-Time + Compuerta 2 + exportación de snapshot Parquet
-cargo run --manifest-path rust/Cargo.toml --bin feature-engine -- --export-snapshot --overwrite-snapshot
-
-# 3) Simulación determinista Long-Only + Efectivo (ADR-007)
-cargo run --manifest-path rust/Cargo.toml --bin sim-engine -- \
-  --snapshot-path artifacts/snapshots/features_v1.0_2026-12.parquet \
-  --model-dir artifacts/models/v1.0
-
-# 4) Monitor en terminal (Catppuccin Latte, ratatui)
+# Abrir únicamente el monitor TUI (Tab/1-3 vistas, j/k scroll, r recargar, q salir)
 cargo run --manifest-path rust/Cargo.toml --bin tui-monitor
 ```
 
-### Atajos de `tui-monitor`
-* `Tab` / `1` `2` `3`: Cambiar entre `1:Resumen`, `2:Señales & Drift` y `3:Portafolio & Auditoría`.
-* `j` / `k` (o flechas): Desplazarse por tablas (`pipeline_audit_log`, drift KS/PSI, operaciones).
-* `g` / `Home`: Volver al inicio del scroll.
-* `r`: Recargar datos en vivo desde TimescaleDB, Parquet y ONNX.
-* `q` / `Esc`: Salir restaurando la terminal.
-
 ---
 
-## 4. Verificación y Calidad
+## Pruebas y Calidad
 
 ```bash
 cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
 cargo test --manifest-path rust/Cargo.toml --workspace
+python/.venv/bin/pytest python/tests -v
 ```
 
 ---
 
-## Documentación de Referencia
+## Documentación
 
-* [docs/memory/CURRENT_STATE.md](docs/memory/CURRENT_STATE.md) — Estado actual y cierre de hitos.
-* [docs/memory/ARCHITECTURE.md](docs/memory/ARCHITECTURE.md) — Arquitectura de dos planos y contratos de artefactos.
-* [docs/memory/DECISIONS.md](docs/memory/DECISIONS.md) — ADRs cerrados (ADR-001 a ADR-007).
-* [docs/memory/DATA_CONTRACTS.md](docs/memory/DATA_CONTRACTS.md) — Contratos de tablas y features.
+- **Documentación técnica completa (PDF / LaTeX):** [`docs/latex/main.pdf`](docs/latex/main.pdf) · [`docs/latex/main.tex`](docs/latex/main.tex)
+- **Arquitectura, ADRs y contratos:** [`docs/memory/ARCHITECTURE.md`](docs/memory/ARCHITECTURE.md) · [`docs/memory/DECISIONS.md`](docs/memory/DECISIONS.md) · [`docs/memory/DATA_CONTRACTS.md`](docs/memory/DATA_CONTRACTS.md) · [`docs/memory/EXPERIMENTS.md`](docs/memory/EXPERIMENTS.md)

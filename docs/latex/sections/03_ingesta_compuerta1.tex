@@ -1,0 +1,108 @@
+\chapter{Almacenamiento en TimescaleDB, Ingesta y Compuerta 1}
+\label{ch:ingesta}
+
+\section{Esquema de Base de Datos en PostgreSQL + TimescaleDB}
+Por decisión \textbf{ADR-003}, el almacén central del sistema es \textbf{PostgreSQL 16 con la extensión TimescaleDB} desplegado vía Docker (\code{infra/docker-compose.yml}, imagen \code{timescale/timescaledb:latest-pg16}). Las migraciones SQL en \code{infra/migrations/} se montan en \code{/docker-entrypoint-\allowbreak initdb.d} y se ejecutan automáticamente al inicializar el contenedor.
+
+El esquema se divide en \textbf{tres \textit{hypertables}} orientadas a series temporales (\code{001\_hypertables.sql}) y \textbf{tres tablas relacionales estándar} (\code{002\_metadata\_and\_audit.sql}), resumidas en la Tabla~\ref{tab:esquema_tsdb}.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{Tablas e \textit{hypertables} de TimescaleDB en \texttt{infra/migrations/}.}
+  \label{tab:esquema_tsdb}
+  \begin{tabular}{@{}p{0.23\textwidth}p{0.13\textwidth}p{0.24\textwidth}p{0.32\textwidth}@{}}
+    \toprule
+    \textbf{Tabla} & \textbf{Tipo} & \textbf{Clave Primaria / Única} & \textbf{Propósito y columnas clave} \\
+    \midrule
+    \code{raw\_market\_ohlcv} & Hypertable (\code{timestamp}) & \code{(timestamp, ticker)} & Precios OHLCV diarios sin alterar + \code{adj\_close}, \code{source}, \code{ingested\_at}. Índice \code{(ticker, timestamp DESC)}. \\[4pt]
+    \code{raw\_macro\_series} & Hypertable (\code{observation\_date}) & \code{(observation\_date, series\_id, release\_date)} & Series macroeconómicas con historial de \textit{vintages} ALFRED y VIX. Índice PIT \code{(series\_id, release\_date DESC, observation\_date DESC)}. \\[4pt]
+    \code{engineered\_features} & Hypertable (\code{timestamp}) & \code{(timestamp, feature\_set\_version)} & \textit{Feature Store} alineado por día hábil de NVDA: 38 \textit{features}, 3 targets ($t+5$) y bandera \code{is\_valid\_row}. \\[4pt]
+    \code{assets\_metadata} & Relacional & \code{ticker} & Catálogo de los 9 activos del ecosistema y su rol (\code{target}, \code{proveedor}, \code{competidor}, \code{cliente}, \code{indice}). \\[4pt]
+    \code{fundamental\_events} & Relacional & \code{event\_id}; única \code{(ticker, event\_type, filing\_date, fiscal\_period)} & Reportes 10-Q/10-K de SEC EDGAR indexados por \code{filing\_date}, con \code{revenue}, \code{eps\_actual}, \code{yoy\_rev\_growth} y \code{raw\_payload} (\code{JSONB}). \\[4pt]
+    \code{pipeline\_audit\_log} & Relacional & \code{(run\_id, module)} & Bitácora operativa de cada ejecución: \code{status} (\code{started}/\code{success}/\code{warning}/\code{failed}), \code{rows\_processed}, \code{missing\_rows\_count}, \code{anomalies\_detected} (\code{JSONB}). \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+La tabla semilla \code{assets\_metadata} inicializa los nueve activos del ecosistema NVIDIA:
+\begin{itemize}[leftmargin=1.5em]
+  \item \textbf{Objetivo (\code{target}):} \code{NVDA} (NVIDIA Corporation, NASDAQ).
+  \item \textbf{Proveedores (\code{proveedor}):} \code{TSM} (TSMC, NYSE) y \code{ASML} (ASML Holding, NASDAQ).
+  \item \textbf{Competidores (\code{competidor}):} \code{AMD} y \code{INTC} (NASDAQ).
+  \item \textbf{Clientes hiperescaladores (\code{cliente}):} \code{MSFT} y \code{META} (NASDAQ).
+  \item \textbf{Índices de referencia (\code{indice}):} \code{SOXX} (semiconductores) y \code{QQQ} (NASDAQ-100).
+\end{itemize}
+
+\section{Conectores de Ingesta (\texttt{ingest-core})}
+El binario \code{ingest-core} (\code{rust/crates/ingest-core/}) implementa tres clientes HTTP asíncronos sobre \code{reqwest} + \code{tokio}, todos dotados de \textit{backoff} exponencial ($1000\,\text{ms} \cdot 2^{\min(\text{intento}-1,\,5)}$) frente a errores transitorios de red o códigos HTTP \code{429}, \code{408} y \code{5xx}, y escrituras idempotentes (\code{ON CONFLICT DO UPDATE}) hacia TimescaleDB.
+
+\subsection{Precios de Mercado OHLCV: Yahoo Finance y Stooq}
+El módulo \code{provider.rs} define \code{MarketDataClient} con tres modos CLI (\code{auto}, \code{yahoo}, \code{stooq}):
+\begin{itemize}[leftmargin=1.5em]
+  \item \textbf{Yahoo Finance (primario):} consulta el endpoint \code{v8/finance/chart/\{ticker\}} con \code{interval=1d}, \code{events=div,splits} e \code{includeAdjustedClose=true}. Normaliza todos los \textit{timestamps} diarios a medianoche UTC (\code{00:00:00+00:00}) mediante \code{normalize\_trading\_date}.
+  \item \textbf{Stooq (respaldo automático en modo \code{auto}):} si Yahoo falla o devuelve cero barras, consulta \code{https://stooq.com/q/d/l/?s=\{ticker\}.us\&d1=...\&d2=...\&i=d} en formato CSV. Como las series históricas de Stooq ya vienen ajustadas por \textit{splits}, asigna \code{adj\_close = close}.
+\end{itemize}
+
+\subsection{Series Macroeconómicas: FRED/ALFRED (\textit{Vintages}) y VIX}
+El módulo \code{macro\_provider.rs} (\code{MacroDataClient}) resuelve uno de los problemas más sutiles en finanzas cuantitativas: las series macroeconómicas se publican con rezago y se revisan posteriormente. Para eliminar el \textit{look-ahead bias}, consulta el API de \textbf{ALFRED} (\code{output\_type=1} con ventana \code{realtime\_start}..\code{realtime\_end}) para \code{DGS10} (rendimiento del Tesoro a 10 años), \code{FEDFUNDS} (tasa efectiva de la Reserva Federal) y \code{CPIAUCSL} (IPC urbano).
+
+Detalles críticos de ingeniería implementados en \code{fetch\_fred\_series\_pit}:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \textbf{Ventana de \textit{lookback} previa:} solicita días adicionales anteriores a \code{start\_date} (430 días para \code{CPIAUCSL} a fin de calcular el cambio interanual YoY desde el primer día, 90 días para \code{FEDFUNDS} y 30 días para series diarias).
+  \item \textbf{\textit{Chunking} en bloques de 5 años (\code{CHUNK\_DAYS = 365 * 5}):} el API JSON de FRED impone un límite de 2{,}000 fechas de \textit{vintage} por petición, cifra que las series diarias como \code{DGS10} superan al consultar más de 8 años. Dividir el rango real-time en bloques de 5 años ($\approx 1{,}250$ días hábiles), con pausas de 300\,ms entre bloques, evita el truncamiento silencioso.
+  \item \textbf{Deduplicación de fronteras y zona horaria:} en el último bloque envía \code{realtime\_end=9999-12-31} para evitar errores HTTP 400 por desfase entre UTC y \textit{US Central Time}, filtrando localmente \code{release\_date <= end\_date}. Además, descarta instantáneas repetidas (\textit{carry-over snapshots}) en el límite \code{realtime\_start == chunk\_start} cuando el valor no cambió ($|\Delta v| \le 10^{-12}$), e ignora los puntos faltantes de FRED marcados como \code{"."}.
+  \item \textbf{Índice VIX:} se obtiene del cierre diario de \code{\^{}VIX} en Yahoo Finance (donde \code{release\_date == observation\_date} por ser un índice de mercado en vivo), con respaldo automático a la serie \code{VIXCLS} de FRED.
+\end{enumerate}
+
+\subsection{Eventos Fundamentales: SEC EDGAR (\texttt{CIK 0001045810})}
+El módulo \code{sec\_provider.rs} (\code{SecEdgarClient}) extrae los reportes regulatorios de NVIDIA (\code{CIK 0001045810}) cumpliendo estrictamente las políticas de acceso de la SEC:
+\begin{itemize}[leftmargin=1.5em]
+  \item Exige un encabezado \code{User-Agent} identificable (\code{SEC\_EDGAR\_USER\_AGENT}) y aplica un espaciado mínimo de \textbf{200\,ms} entre peticiones ($\le 5$ req/s, holgadamente por debajo del límite de 10 req/s de la SEC).
+  \item Consulta \code{submissions/CIK0001045810.json} (más archivos históricos paginados que solapen la ventana con 450 días de \textit{lookback}) y el archivo XBRL \code{api/xbrl/companyfacts/CIK0001045810.json}.
+  \item \textbf{Separación estricta de 10-Q y 10-K sin mezclar acumulados YTD:} los reportes trimestrales 10-Q suelen contener hechos XBRL tanto del trimestre aislado ($\approx 90$ días) como del acumulado anual a 6 o 9 meses (YTD, 180--270 días). La función \code{duration\_matches\_form} filtra estrictamente por duración del periodo contable:
+  \begin{equation}
+    \text{duración válida} =
+    \begin{cases}
+      75 \le (\text{end} - \text{start}) \le 105 \text{ días} & \text{para formularios \texttt{10-Q}}, \\
+      340 \le (\text{end} - \text{start}) \le 385 \text{ días} & \text{para formularios \texttt{10-K}}.
+    \end{cases}
+  \end{equation}
+  \item \textbf{Prioridad de etiquetas US-GAAP:} para ingresos (\code{USD}) prioriza \code{RevenueFromContract\allowbreak WithCustomer\allowbreak ExcludingAssessedTax}, \code{Revenues} y \code{SalesRevenueNet}; para EPS (\code{USD/shares}) prioriza \code{EarningsPerShare\allowbreak Diluted} y \code{EarningsPerShare\allowbreak Basic}. Solo se admiten hechos del mismo número de acceso (\code{accn}) con \code{filed <= filing\_date}.
+  \item \textbf{Crecimiento interanual (\code{yoy\_rev\_growth}):} utiliza preferentemente el dato comparativo del mismo periodo del año anterior divulgado dentro del \textit{propio} reporte (diferencia de 340 a 390 días), garantizando coherencia ante reexpresiones, o recurre a un reporte anterior del mismo formulario con \code{filing\_date} estrictamente previo. Además almacena \code{prior\_year\_eps} dentro de \code{raw\_payload} (\code{JSONB}) para el cálculo causal del proxy SUE en \code{feature-engine}.
+\end{itemize}
+
+\section{Compuerta 1: Reglas de Validación de Datos Crudos}
+Antes de insertar datos en TimescaleDB, \code{ingest-core/src/audit.rs} ejecuta la \textbf{Compuerta 1} y registra cada anomalía estructurada (\code{AuditAnomaly}) en \code{pipeline\_audit\_log}. La Tabla~\ref{tab:compuerta1} detalla las reglas activas por dominio.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{Reglas de auditoría de la Compuerta 1 (\code{ingest-core/src/audit.rs}).}
+  \label{tab:compuerta1}
+  \begin{tabular}{@{}p{0.14\textwidth}p{0.31\textwidth}p{0.12\textwidth}p{0.35\textwidth}@{}}
+    \toprule
+    \textbf{Dominio} & \textbf{Código de anomalía} & \textbf{Acción} & \textbf{Criterio verificado} \\
+    \midrule
+    OHLCV & \code{DUPLICATE\_TIMESTAMP} & Warning & Deduplicación por \code{(timestamp, ticker)} conservando el registro más reciente. \\
+    OHLCV & \code{INVALID\_OHLCV} & Error (drop) & Precios finitos y $> 0$, envolvente $\text{high} + 10^{-6} \ge \text{low}$ y $\text{volume} \ge 0$. \\
+    OHLCV & \code{ZERO\_VOLUME} & Warning & Marca sesiones con volumen reportado igual a cero. \\
+    OHLCV & \code{EXTREME\_ADJ\_CLOSE\_JUMP} & Warning & Salto diario $|\Delta \text{adj\_close}|/\text{adj\_close}_{t-1} > 50\%$ (detecta \textit{splits} sin ajustar). \\
+    OHLCV & \code{CALENDAR\_GAP} & Warning & Más de 3 días laborables consecutivos faltantes entre barras adyacentes. \\
+    OHLCV & \code{MISSING\_REFERENCE\_TRADING\_DAYS} & Warning & Compara el calendario de cada activo del ecosistema contra las sesiones de \code{NVDA}. \\[4pt]
+    Macro & \code{EMPTY\_MACRO\_SERIES} & Error & Serie macro vacía devuelta por proveedor. \\
+    Macro & \code{INVALID\_MACRO\_VALUE} & Error (drop) & Valor no finito (o $\le 0$ en el caso de \code{VIX}). \\
+    Macro & \code{PIT\_RELEASE\_BEFORE\_OBSERVATION} & Error (drop) & Violación PIT: \code{release\_date < observation\_date}. \\
+    Macro & \code{MONTHLY\_PIT\_ZERO\_LAG} & Error (drop) & Para \code{CPIAUCSL} y \code{FEDFUNDS} exige \code{release\_date > observation\_date}. \\
+    Macro & \code{DUPLICATE\_MACRO\_VINTAGE} & Warning & Deduplicación por \code{(observation\_date, release\_date)}. \\[4pt]
+    SEC EDGAR & \code{PIT\_FILING\_BEFORE\_PERIOD\_END} & Error (drop) & Violación PIT: \code{filing\_date < period\_end\_date}. \\
+    SEC EDGAR & \code{INVALID\_FUNDAMENTAL\_METRICS} & Error (drop) & Valores no finitos (o \code{revenue <= 0}). \\
+    SEC EDGAR & \code{MISSING\_XBRL\_METRIC} & Warning & Reporte 10-Q/10-K sin etiqueta XBRL de ingresos o EPS. \\
+    SEC EDGAR & \code{DUPLICATE\_FUNDAMENTAL\_EVENT} & Warning & Deduplicación por \code{(filing\_date, event\_type, fiscal\_period)}. \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{callouttip}{Estado de la Compuerta 1 en \texttt{v1.0.0}}
+Aprobada al \textbf{100\%} sobre el histórico completo de \code{raw\_market\_ohlcv}, \code{raw\_macro\_series} y \code{fundamental\_events}, con cobertura verificada mediante 9 pruebas unitarias dedicadas en \code{ingest-core}.
+\end{callouttip}

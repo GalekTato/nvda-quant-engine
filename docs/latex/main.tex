@@ -1,0 +1,270 @@
+\documentclass[11pt,a4paper,oneside]{report}
+
+% ============================================================================
+% Codificación, idioma y tipografía
+% ============================================================================
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\IfFileExists{spanish.ldf}{%
+  \usepackage[spanish,es-tabla]{babel}%
+}{%
+  \usepackage{babel}%
+  \babelprovide[import,main]{spanish}%
+  \addto\captionsspanish{%
+    \renewcommand{\tablename}{Tabla}%
+    \renewcommand{\listtablename}{\'Indice de tablas}%
+  }%
+}
+\usepackage{microtype}
+
+% ============================================================================
+% Márgenes y encabezados
+% ============================================================================
+\usepackage[
+  a4paper,
+  top=2.4cm,
+  bottom=2.4cm,
+  left=2.3cm,
+  right=2.3cm,
+  headheight=24pt
+]{geometry}
+\usepackage{fancyhdr}
+
+% ============================================================================
+% Matemáticas, tablas, gráficos y colores
+% ============================================================================
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage[table]{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds,calc}
+\usepackage[most]{tcolorbox}
+\usepackage{listings}
+\usepackage{caption}
+
+% ============================================================================
+% Paleta Catppuccin Latte (coherente con tui-monitor)
+% ============================================================================
+\definecolor{ctpBase}{HTML}{EFF1F5}
+\definecolor{ctpMantle}{HTML}{E6E9EF}
+\definecolor{ctpCrust}{HTML}{DCE0E8}
+\definecolor{ctpSurface0}{HTML}{CCD0DA}
+\definecolor{ctpSurface1}{HTML}{BCC0CC}
+\definecolor{ctpText}{HTML}{4C4F69}
+\definecolor{ctpSubtext0}{HTML}{6C6F85}
+\definecolor{ctpBlue}{HTML}{1E66F5}
+\definecolor{ctpGreen}{HTML}{40A02B}
+\definecolor{ctpYellow}{HTML}{DF8E1D}
+\definecolor{ctpPeach}{HTML}{FE640B}
+\definecolor{ctpRed}{HTML}{D20F39}
+\definecolor{ctpSapphire}{HTML}{209FB5}
+\definecolor{ctpLavender}{HTML}{7287FD}
+
+% ============================================================================
+% Hipervínculos y metadatos PDF
+% ============================================================================
+\usepackage[
+  colorlinks=true,
+  linkcolor=ctpBlue,
+  citecolor=ctpSapphire,
+  urlcolor=ctpBlue,
+  bookmarksopen=true,
+  pdftitle={Documentación Técnica Integral — nvda-quant-engine v1.0.0},
+  pdfauthor={Gael Askary Razo Montañez},
+  pdfsubject={Motor cuantitativo determinista End-of-Day para NVDA (Rust + TimescaleDB + ONNX + Python)}
+]{hyperref}
+
+% ============================================================================
+% Estilo de encabezados y pies de página
+% ============================================================================
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\color{ctpSubtext0}\textsc{nvda-quant-engine} \texttt{v1.0.0}}
+\fancyhead[R]{\small\color{ctpSubtext0}\leftmark}
+\fancyfoot[C]{\small\color{ctpSubtext0}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{ctpSurface1}\leaders\hrule height \headrulewidth\hfill}}
+\renewcommand{\chaptermark}[1]{\markboth{\thechapter.\ #1}{}}
+
+\fancypagestyle{plain}{%
+  \fancyhf{}
+  \fancyfoot[C]{\small\color{ctpSubtext0}\thepage}
+  \renewcommand{\headrulewidth}{0pt}
+}
+
+% ============================================================================
+% Cajas de notas / Callouts (Catppuccin Latte)
+% ============================================================================
+\newtcolorbox{calloutinfo}[1]{%
+  enhanced,
+  breakable,
+  colback=ctpBase,
+  colframe=ctpBlue,
+  coltitle=white,
+  coltext=ctpText,
+  fonttitle=\bfseries\small,
+  title={#1},
+  boxrule=0.8pt,
+  leftrule=3.5pt,
+  arc=2pt,
+  top=6pt, bottom=6pt, left=8pt, right=8pt
+}
+
+\newtcolorbox{callouttip}[1]{%
+  enhanced,
+  breakable,
+  colback=ctpBase,
+  colframe=ctpGreen,
+  coltitle=white,
+  coltext=ctpText,
+  fonttitle=\bfseries\small,
+  title={#1},
+  boxrule=0.8pt,
+  leftrule=3.5pt,
+  arc=2pt,
+  top=6pt, bottom=6pt, left=8pt, right=8pt
+}
+
+\newtcolorbox{calloutwarn}[1]{%
+  enhanced,
+  breakable,
+  colback=ctpBase,
+  colframe=ctpYellow,
+  coltitle=white,
+  coltext=ctpText,
+  fonttitle=\bfseries\small,
+  title={#1},
+  boxrule=0.8pt,
+  leftrule=3.5pt,
+  arc=2pt,
+  top=6pt, bottom=6pt, left=8pt, right=8pt
+}
+
+\newtcolorbox{calloutdanger}[1]{%
+  enhanced,
+  breakable,
+  colback=ctpBase,
+  colframe=ctpRed,
+  coltitle=white,
+  coltext=ctpText,
+  fonttitle=\bfseries\small,
+  title={#1},
+  boxrule=0.8pt,
+  leftrule=3.5pt,
+  arc=2pt,
+  top=6pt, bottom=6pt, left=8pt, right=8pt
+}
+
+% ============================================================================
+% Estilo de bloques de código (listings + Catppuccin Latte)
+% ============================================================================
+\lstset{
+  backgroundcolor=\color{ctpMantle},
+  basicstyle=\ttfamily\footnotesize\color{ctpText},
+  keywordstyle=\bfseries\color{ctpBlue},
+  commentstyle=\itshape\color{ctpSubtext0},
+  stringstyle=\color{ctpGreen},
+  numberstyle=\tiny\color{ctpSubtext0},
+  frame=single,
+  rulecolor=\color{ctpSurface1},
+  breaklines=true,
+  breakatwhitespace=true,
+  showstringspaces=false,
+  tabsize=2,
+  xleftmargin=6pt,
+  xrightmargin=6pt,
+  aboveskip=8pt,
+  belowskip=8pt,
+  literate=
+    {á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1
+    {Á}{{\'A}}1 {É}{{\'E}}1 {Í}{{\'I}}1 {Ó}{{\'O}}1 {Ú}{{\'U}}1
+    {ñ}{{\~n}}1 {Ñ}{{\~N}}1 {¿}{{?`}}1 {¡}{{!`}}1
+    {→}{{$\rightarrow$}}1 {≥}{{$\ge$}}1 {≤}{{$\le$}}1 {±}{{$\pm$}}1
+}
+
+% ============================================================================
+% Ayudantes tipográficos
+% ============================================================================
+\DeclareRobustCommand{\code}[1]{{\ttfamily\small\renewcommand{\_}{\textunderscore\allowbreak}#1}}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+\emergencystretch=1.5em
+
+% ============================================================================
+% Documento principal
+% ============================================================================
+\begin{document}
+
+% --- Portada ---
+\begin{titlepage}
+  \centering
+  \vspace*{1.2cm}
+  {\color{ctpBlue}\rule{\textwidth}{2.5pt}}\par
+  \vspace{0.6cm}
+  {\Large\bfseries\color{ctpSubtext0} DOCUMENTACIÓN TÉCNICA INTEGRAL}\par
+  \vspace{0.5cm}
+  {\Huge\bfseries\color{ctpText} \texttt{nvda-quant-engine}}\par
+  \vspace{0.35cm}
+  {\Large\color{ctpBlue}\textbf{Versión \texttt{v1.0.0} — Release Cerrada y Verificada End-to-End}}\par
+  \vspace{0.6cm}
+  {\color{ctpBlue}\rule{\textwidth}{1pt}}\par
+
+  \vspace{1.2cm}
+  \begin{tcolorbox}[
+    colback=ctpBase,
+    colframe=ctpSurface1,
+    arc=3pt,
+    boxrule=0.8pt,
+    width=0.92\textwidth
+  ]
+    \centering
+    \color{ctpText}
+    Motor cuantitativo determinista \textit{End-of-Day} para \textbf{NVIDIA Corporation (\texttt{NVDA})} con horizonte semanal ($t+5$ días hábiles), enfoque multi-tarea (dirección, retorno logarítmico y volatilidad), control estricto \textit{Point-in-Time} y arquitectura de dos planos desacoplados: \textbf{Plano de Entrenamiento en Python} y \textbf{Plano de Ejecución 100\% en Rust + TimescaleDB} comunicados vía \textbf{Parquet} y \textbf{ONNX}.
+  \end{tcolorbox}
+
+  \vspace{1.6cm}
+  \begin{tabular}{@{}r p{0.62\textwidth}@{}}
+    \textbf{\color{ctpSubtext0}Autor:} & \textbf{\color{ctpText}Gael Askary Razo Montañez} \\[4pt]
+    \textbf{\color{ctpSubtext0}Versión del sistema:} & \texttt{v1.0.0} (Feature Set \texttt{v1.0}, Champion \texttt{BM-02}) \\[4pt]
+    \textbf{\color{ctpSubtext0}Stack de Ejecución:} & Rust 2021, PostgreSQL 16 + TimescaleDB, ONNX Runtime (\texttt{ort}), \texttt{ratatui} \\[4pt]
+    \textbf{\color{ctpSubtext0}Stack de Entrenamiento:} & Python $\ge$ 3.11, \texttt{scikit-learn}, PyTorch, \texttt{onnxruntime}, \texttt{skl2onnx} \\[4pt]
+    \textbf{\color{ctpSubtext0}Compuertas de Calidad:} & Compuerta 1, Compuerta 2 y Compuerta 3 — \textcolor{ctpGreen}{\textbf{APROBADAS (100\%)}} \\[4pt]
+    \textbf{\color{ctpSubtext0}Fecha de corte \texttt{v1.0.0}:} & \texttt{2026-12-11} (cierre de release: \texttt{2026-12-14})
+  \end{tabular}
+
+  \vfill
+  \begin{tcolorbox}[
+    colback=ctpMantle,
+    colframe=ctpYellow,
+    leftrule=3.5pt,
+    boxrule=0.6pt,
+    arc=2pt,
+    width=0.92\textwidth
+  ]
+    \footnotesize\color{ctpText}
+    \textbf{Aviso de Alcance y Responsabilidad:} Este sistema opera exclusivamente en modalidad \textit{End-of-Day} (cierre diario) y \textit{Paper Trading} determinista. \textbf{No ejecuta órdenes con dinero real}, no se conecta a brókeres productivos ni constituye asesoría financiera. Toda métrica histórica que solape la ventana de entrenamiento (\texttt{<= 2026-12-11}) se reporta explícitamente como \textit{in-sample}.
+  \end{tcolorbox}
+\end{titlepage}
+
+% --- Tabla de contenidos ---
+\tableofcontents
+\clearpage
+
+% --- Capítulos modulares ---
+\input{sections/01_resumen_glosario}
+\input{sections/02_arquitectura_adrs}
+\input{sections/03_ingesta_compuerta1}
+\input{sections/04_features_compuerta2}
+\input{sections/05_ml_walkforward}
+\input{sections/06_onnx_runtime_compuerta3}
+\input{sections/07_sim_engine_riesgo}
+\input{sections/08_tui_operacion}
+\input{sections/09_apendices}
+
+\end{document}

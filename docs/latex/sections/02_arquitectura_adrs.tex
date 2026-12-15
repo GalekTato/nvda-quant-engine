@@ -1,0 +1,136 @@
+\chapter{Arquitectura de Dos Planos y Decisiones Arquitectónicas (ADRs)}
+\label{ch:arquitectura}
+
+\section{Principio de Diseño: Separación de Planos vía ONNX}
+El principio rector de \texttt{nvda-quant-engine} (ADR-004) es la separación estricta entre dos planos de ejecución que \textbf{nunca se invocan en memoria entre sí}:
+
+\begin{itemize}[leftmargin=1.5em]
+  \item \textbf{Plano de Ejecución (100\% Rust — \code{rust/crates/}):} responsable de la operación diaria determinista y de bajo consumo de recursos. Incluye ingesta externa asíncrona, persistencia en PostgreSQL/TimescaleDB, cálculo de las 38 \textit{features Point-in-Time}, exportación de \textit{snapshots} Parquet, inferencia vía ONNX Runtime (\code{ort}), detección de \textit{Data Drift} (KS/PSI), \textit{Circuit Breakers}, simulación de portafolio (\textit{Paper Trading}) y el monitor interactivo en terminal (\code{tui-monitor}).
+  \item \textbf{Plano de Entrenamiento (Python — \code{python/src/}):} responsable de la investigación, validación \textit{Walk-Forward}, evaluación de la escalera de \textit{benchmarks} en \code{scikit-learn}, entrenamiento de la red neuronal multi-tarea en PyTorch (CUDA/CPU), selección de modelo bajo el principio de parsimonia y exportación del artefacto congelado \code{model.onnx} junto con \code{manifest.json}.
+\end{itemize}
+
+La comunicación entre ambos planos se limita exclusivamente a dos contratos inmutables y auditables ubicados en \code{artifacts/}:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \textbf{Rust $\rightarrow$ Python:} \code{artifacts/snapshots/features\_vX.Y\_YYYY-MM.parquet} (compresión Zstd, esquema Arrow validado por la Compuerta 2).
+  \item \textbf{Python $\rightarrow$ Rust:} \code{artifacts/models/vX.Y/\{model.onnx, manifest.json\}} (grafo congelado de inferencia + parámetros exactos de \code{RobustScaler}, línea base de \textit{drift} y métricas \textit{out-of-sample}, validado por la Compuerta 3).
+\end{enumerate}
+
+\section{Diagrama de Arquitectura End-to-End y Compuertas de Calidad}
+
+La Figura~\ref{fig:arch_e2e} ilustra el flujo completo de datos, los dos planos desacoplados y las tres \textbf{Compuertas de Auditoría} (\textit{Quality Gates}) que bloquean la propagación de datos corruptos, fuga de futuro o divergencia numérica.
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{\textwidth}{!}{%
+  \begin{tikzpicture}[
+    node distance=1.0cm and 1.1cm,
+    font=\sffamily\small,
+    box/.style={rectangle, rounded corners=3pt, draw=ctpSurface1, thick, fill=ctpBase, text=ctpText, align=center, minimum height=1.05cm, text width=2.8cm, inner sep=5pt},
+    rustbox/.style={box, draw=ctpBlue, fill=ctpBase},
+    pybox/.style={box, draw=ctpLavender, fill=ctpBase},
+    dbbox/.style={cylinder, shape border rotate=90, aspect=0.22, draw=ctpSapphire, thick, fill=ctpMantle, text=ctpText, align=center, minimum height=1.25cm, minimum width=2.7cm, inner sep=4pt},
+    artbox/.style={rectangle, rounded corners=2pt, draw=ctpPeach, thick, dashed, fill=ctpMantle, text=ctpText, align=center, minimum height=0.95cm, text width=2.8cm, inner sep=4pt},
+    gate/.style={rectangle, rounded corners=2pt, draw=ctpGreen, thick, fill=ctpGreen!12, text=ctpText, align=center, font=\sffamily\footnotesize\bfseries, inner sep=4pt},
+    arrow/.style={-{Stealth[length=2.4mm]}, thick, color=ctpText},
+    darrow/.style={-{Stealth[length=2.4mm]}, thick, dashed, color=ctpPeach}
+  ]
+
+    % Fuentes externas
+    \node[box, draw=ctpSubtext0, fill=ctpMantle, text width=2.6cm] (sources) {\textbf{Fuentes Gratuitas}\\Yahoo / Stooq\\FRED (ALFRED)\\SEC EDGAR};
+
+    % Plano de Ejecucion (Rust) - Fila superior
+    \node[rustbox, right=1.1cm of sources] (ingest) {\textbf{\texttt{ingest-core}}\\Conectores async\\y reintentos};
+    \node[dbbox, right=1.2cm of ingest] (tsdb) {\textbf{TimescaleDB}\\Hypertables \texttt{raw\_*}\\y \texttt{engineered\_*} };
+    \node[rustbox, right=1.2cm of tsdb] (feat) {\textbf{\texttt{feature-engine}}\\38 features PIT\\Targets $t+5$};
+
+    % Compuerta 1 y Compuerta 2
+    \node[gate, above=0.55cm of ingest] (g1) {Compuerta 1\\Integridad OHLCV,\\PIT Macro y SEC};
+    \node[gate, above=0.55cm of feat] (g2) {Compuerta 2\\0 NaN/Inf, Warm-up 50d,\\Contrafactual PIT};
+
+    % Artefacto Parquet
+    \node[artbox, below=1.2cm of feat] (parquet) {\textbf{Parquet Inmutable}\\\texttt{features\_v1.0\_}\\\texttt{2026-12.parquet}};
+
+    % Plano de Entrenamiento (Python)
+    \node[pybox, below=1.2cm of tsdb] (train) {\textbf{Plano Python}\\Walk-Forward (32f)\\\texttt{BM-00..02} vs \texttt{NN-01}};
+    \node[artbox, below=1.2cm of ingest] (onnx) {\textbf{Artefactos ONNX}\\\texttt{model.onnx}\\+\ \texttt{manifest.json}};
+
+    % Compuerta 3
+    \node[gate, left=0.8cm of onnx, text width=2.5cm] (g3) {Compuerta 3\\Paridad Rust vs.\\Python $\le 1.79\times 10^{-7}$};
+
+    % Inferencia, Simulador y TUI (fila inferior)
+    \node[rustbox, below=1.25cm of onnx] (infer) {\textbf{\texttt{inference-runtime}}\\\texttt{ort} + \texttt{RobustScaler}\\KS/PSI + CB};
+    \node[rustbox, right=1.2cm of infer] (sim) {\textbf{\texttt{sim-engine}}\\Long-Only + Cash\\VolTarget + StopLoss};
+    \node[rustbox, right=1.2cm of sim] (tui) {\textbf{\texttt{tui-monitor}}\\Dashboard \texttt{ratatui}\\Catppuccin Latte};
+
+    % Fondos de planos
+    \begin{scope}[on background layer]
+      \node[fit=(ingest)(tsdb)(feat)(g1)(g2), draw=ctpBlue!45, rounded corners=5pt, fill=ctpBlue!4, inner sep=9pt, label={[anchor=north west, font=\sffamily\footnotesize\bfseries, text=ctpBlue]north west:Plano de Ejecución Diario (Rust + TimescaleDB)}] {};
+      \node[fit=(train), draw=ctpLavender!60, rounded corners=5pt, fill=ctpLavender!6, inner sep=9pt, label={[anchor=south, font=\sffamily\footnotesize\bfseries, text=ctpLavender]south:Plano de Entrenamiento (Python)}] {};
+      \node[fit=(infer)(sim)(tui), draw=ctpBlue!45, rounded corners=5pt, fill=ctpBlue!4, inner sep=9pt, label={[anchor=south west, font=\sffamily\footnotesize\bfseries, text=ctpBlue]south west:Inferencia, Paper Trading y Monitoreo (Rust)}] {};
+    \end{scope}
+
+    % Flechas principales
+    \draw[arrow] (sources) -- (ingest);
+    \draw[arrow] (ingest) -- (tsdb);
+    \draw[arrow] (tsdb) -- (feat);
+    \draw[arrow, ctpGreen] (g1) -- (ingest);
+    \draw[arrow, ctpGreen] (g2) -- (feat);
+    \draw[darrow] (feat) -- (parquet);
+    \draw[darrow] (parquet) -- (train);
+    \draw[darrow] (train) -- (onnx);
+    \draw[arrow, ctpGreen] (g3) -- (onnx);
+    \draw[darrow] (onnx) -- (infer);
+    \draw[darrow] (parquet.south) |- ($(infer.north east)+(0,0.28)$) -| (sim.north);
+    \draw[arrow] (infer) -- (sim);
+    \draw[arrow] (sim) -- (tui);
+    \draw[arrow, ctpSapphire] (tsdb.south east) -- ++(0.3,-0.3) |- (tui.north east);
+  \end{tikzpicture}%
+  }
+  \caption{Arquitectura End-to-End de \texttt{nvda-quant-engine} mostrando el desacoplamiento entre el Plano de Entrenamiento (Python) y el Plano de Ejecución (Rust + TimescaleDB) a través de Parquet y ONNX, custodiados por las 3 Compuertas de Calidad.}
+  \label{fig:arch_e2e}
+\end{figure}
+
+\section{Mapa de Crates del Workspace de Rust}
+El workspace de Rust (\code{rust/Cargo.toml}, edición 2021, \code{resolver = "2"}) se organiza en seis \textit{crates} especializados con responsabilidades nítidas (Tabla~\ref{tab:crates}).
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{Mapa de \textit{crates} del workspace de Rust (\code{rust/crates/}).}
+  \label{tab:crates}
+  \begin{tabular}{@{}p{0.22\textwidth}p{0.13\textwidth}p{0.34\textwidth}p{0.23\textwidth}@{}}
+    \toprule
+    \textbf{Crate} & \textbf{Tipo} & \textbf{Responsabilidad principal} & \textbf{Dependencias clave} \\
+    \midrule
+    \code{shared-types} & Librería & Structs de dominio (\code{RawMarketBar}, \code{RawMacroObservation}, \code{FundamentalEvent}, \code{EngineeredFeatureRow}), \code{ModelManifest}, configuración \code{.env} y errores (\code{QuantError}). & \code{serde}, \code{chrono}, \code{thiserror}, \code{dotenvy} \\[4pt]
+    \code{ingest-core} & Binario & Conectores HTTP asíncronos (Yahoo/Stooq, FRED ALFRED/VIX, SEC EDGAR), validaciones de Compuerta 1 y carga idempotente a TimescaleDB + \code{pipeline\_audit\_log}. & \code{reqwest}, \code{tokio}, \code{sqlx}, \code{csv}, \code{clap} \\[4pt]
+    \code{feature-engine} & Lib + Bin & Ajuste OHLC por \textit{splits}, cálculo de 38 \textit{features} PIT y 3 targets $t+5$, auditoría de Compuerta 2 (incluye contrafactual) y exportación Parquet Zstd. & \code{arrow-array}, \code{parquet}, \code{sqlx}, \code{chrono} \\[4pt]
+    \code{inference-runtime} & Librería & Carga de \code{model.onnx} + \code{manifest.json}, \code{RobustScaler} exacto, inferencia determinista (\code{ort}), detector de \textit{drift} KS/PSI y \textit{Circuit Breaker} sin \textit{panics}. & \code{ort} (\texttt{2.0.0-rc.10}), \code{shared-types} \\[4pt]
+    \code{sim-engine} & Lib + Bin & Simulador determinista Long-Only + Efectivo, ejecución causal al \code{open} de $t+1$, \textit{Volatility Targeting}, \textit{Stop-Loss}, métricas de portafolio y \textit{benchmark} Buy \& Hold. & \code{inference-runtime}, \code{parquet}, \code{sqlx} \\[4pt]
+    \code{tui-monitor} & Lib + Bin & Interfaz de terminal en vivo con 3 pestañas, tema Catppuccin Latte, gráficos de curva de capital, tabla KS/PSI y degradación limpia si la BD está caída. & \code{ratatui} (\texttt{0.29}), \code{crossterm}, \code{sim-engine} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Resumen Justificado de los ADRs}
+Todas las decisiones estructurales del proyecto quedaron congeladas en \code{docs/memory/DECISIONS.md} (ADR-001 a ADR-007). La Tabla~\ref{tab:adrs} resume cada decisión y su justificación de ingeniería.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{Registro de Decisiones Arquitectónicas (ADRs) vigentes en \texttt{v1.0.0}.}
+  \label{tab:adrs}
+  \begin{tabular}{@{}p{0.11\textwidth}p{0.34\textwidth}p{0.49\textwidth}@{}}
+    \toprule
+    \textbf{ADR} & \textbf{Decisión} & \textbf{Justificación técnica} \\
+    \midrule
+    \textbf{ADR-001} & Horizonte semanal ($t+5$ días hábiles) con enfoque multi-tarea (dirección, retorno y volatilidad). & Los reportes trimestrales aportan muy pocas muestras ($\approx 40$ en 10 años, alto sobreajuste) y el intradía introduce ruido extremo. Los \textit{earnings} entran como \textit{features} de calendario/evento. \\[4pt]
+    \textbf{ADR-002} & Fuentes 100\% gratuitas en Fase 1 y control estricto \textit{Point-in-Time} (\code{release\_date <= t}, \code{filing\_date <= t}). & Maximizar valor antes de pagar APIs comerciales y erradicar toda forma de \textit{look-ahead bias}, ajustando todos los precios por \textit{splits}. \\[4pt]
+    \textbf{ADR-003} & PostgreSQL 16 + TimescaleDB (Docker) en lugar de MongoDB. & Las series financieras requieren \textit{joins} temporales eficientes e integridad relacional; el tipo \code{JSONB} cubre flexibilidad para \textit{payloads} crudos y futuras fuentes de noticias. \\[4pt]
+    \textbf{ADR-004} & Desacoplamiento Rust (Ejecución) + Python (Entrenamiento) vía ONNX y Parquet. & Combina el rendimiento, seguridad de memoria y bajo consumo de Rust en ejecución diaria con el ecosistema científico de PyTorch y \code{scikit-learn}. \\[4pt]
+    \textbf{ADR-005} & Escalera de \textit{benchmarks} (\code{BM-00} a \code{BM-02}) frente a red GRU + Atención (\code{NN-01}); regla del 60\% de pliegues. & Principio de parsimonia: la red neuronal solo pasa a producción si supera a \code{HistGradientBoosting} en promedio OOS y en $\ge 60\%$ de los pliegues. Como \code{BM-02} ganó, se exportó a ONNX con la misma interfaz. \\[4pt]
+    \textbf{ADR-006} & Validación \textit{Walk-Forward} expansiva con purga de 5 días hábiles y \code{RobustScaler} aislado en Train. & Evita la fuga temporal por solapamiento de etiquetas $t+5$ entre cortes y resiste valores atípicos extremos característicos de NVDA. \\[4pt]
+    \textbf{ADR-007} & Sin \textit{online learning} peso-a-peso; reentrenamiento controlado (\textit{Champion vs. Challenger}) y \textit{Paper Trading} Long-Only + Efectivo. & Previene el olvido catastrófico y protege el capital simulado ante cambios de régimen mediante ejecución en \code{open} de $t+1$, costos realistas, \textit{Volatility Targeting} y \textit{Circuit Breakers}. \\
+    \bottomrule
+  \end{tabular}
+\end{table}

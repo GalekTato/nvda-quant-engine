@@ -1,0 +1,62 @@
+\chapter{Resumen Ejecutivo y Glosario Técnico}
+\label{ch:resumen}
+
+\section{Propósito del Sistema}
+\texttt{nvda-quant-engine} (\texttt{v1.0.0}) es un motor cuantitativo determinista diseñado para investigar, validar, desplegar y monitorear señales predictivas de horizonte semanal (\textbf{$t+5$ días hábiles}) sobre las acciones de \textbf{NVIDIA Corporation (\texttt{NVDA})}. En lugar de limitarse a un cuaderno exploratorio de \textit{Machine Learning}, el proyecto implementa una plataforma completa de ingeniería de datos y ejecución de grado productivo con dos objetivos centrales:
+
+\begin{enumerate}[leftmargin=1.5em]
+  \item \textbf{Eliminar la fuga de futuro (\textit{look-ahead bias}) por construcción:} cada dato macroeconómico (FRED/ALFRED) y fundamental (SEC EDGAR) se une estrictamente bajo su fecha real de publicación (\code{release\_date <= t} y \code{filing\_date <= t}), y cada precio histórico OHLCV se ajusta por \textit{splits} y dividendos antes de calcular indicadores o simular órdenes.
+  \item \textbf{Desacoplar la experimentación científica de la operación diaria:} el entrenamiento de modelos vive en \textbf{Python} (\code{scikit-learn} y PyTorch) bajo validación \textit{Walk-Forward} con purga de 5 días, mientras que el pipeline diario (ingesta, ingeniería de 38 \textit{features}, inferencia ONNX, detección de \textit{Data Drift}, \textit{Circuit Breakers}, simulación de portafolio y monitoreo en terminal) corre al \textbf{100\% en Rust} sobre \textbf{PostgreSQL/TimescaleDB}.
+\end{enumerate}
+
+El sistema adopta un enfoque \textbf{multi-tarea} (ADR-001) en el que, al cierre de cada sesión bursátil $t$, el modelo emite simultáneamente tres estimaciones para los próximos 5 días hábiles:
+\begin{itemize}[leftmargin=1.5em]
+  \item \textbf{Dirección (\code{dir\_prob}):} probabilidad en $[0, 1]$ de que el precio ajustado de cierre en $t+5$ supere al de $t$.
+  \item \textbf{Retorno logarítmico (\code{ret\_pred}):} estimación de $\ln(\text{adj\_close}_{t+5} / \text{adj\_close}_t)$.
+  \item \textbf{Volatilidad realizada (\code{vol\_pred}):} desviación estándar esperada de los retornos diarios en $[t+1, t+5]$, utilizada directamente para dimensionar la exposición mediante \textit{Volatility Targeting}.
+\end{itemize}
+
+\section{Alcance: Qué Hace y Qué NO Hace el Sistema}
+
+\begin{calloutwarn}{Límites explícitos de la versión \texttt{v1.0.0}}
+\texttt{nvda-quant-engine} es un sistema \textbf{\textit{End-of-Day} (EOD)} orientado a investigación rigurosa y \textbf{\textit{Paper Trading} determinista}. \textbf{No es un sistema de trading de alta frecuencia ni opera capital real.} Asimismo, las métricas de portafolio reportadas por \code{sim-engine} sobre el histórico completo (\texttt{2015-03-17} a \texttt{2026-12-11}) solapan los datos de entrenamiento del modelo Champion \texttt{v1.0.0} y deben interpretarse como verificación mecánica \textit{in-sample}; la capacidad predictiva real fuera de muestra (\textit{out-of-sample}) se mide exclusivamente en la validación \textit{Walk-Forward} de 32 pliegues (Capítulo~\ref{ch:ml_walkforward}).
+\end{calloutwarn}
+
+La Tabla~\ref{tab:alcance} sintetiza con claridad las responsabilidades incluidas y excluidas en la versión \texttt{v1.0.0}.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{Alcance funcional de \texttt{nvda-quant-engine v1.0.0}.}
+  \label{tab:alcance}
+  \begin{tabular}{@{}p{0.46\textwidth}p{0.48\textwidth}@{}}
+    \toprule
+    \textbf{Qué SÍ hace (\texttt{v1.0.0})} & \textbf{Qué NO hace (\texttt{v1.0.0})} \\
+    \midrule
+    Ingesta diaria \textit{End-of-Day} de 9 activos (NVDA + ecosistema), 4 series macro (VIX, DGS10, FEDFUNDS, CPIAUCSL) y reportes 10-Q/10-K de SEC EDGAR. & No consume datos intradía, libro de órdenes (L2/L3) ni \textit{streaming} en tiempo real. \\[4pt]
+    Cálculo determinista en Rust de 38 \textit{features Point-in-Time}, auditoría automática en 3 Compuertas y exportación de \textit{snapshots} Parquet inmutables. & No utiliza APIs de pago ni fuentes de noticias/sentimiento (reservadas para fases futuras en \code{JSONB}). \\[4pt]
+    Evaluación \textit{Walk-Forward} expansiva (32 pliegues trimestrales, purga de 5 días), selección por parsimonia y exportación a \code{model.onnx} + \code{manifest.json}. & No realiza aprendizaje en línea peso-a-peso (\textit{online learning}), evitando el olvido catastrófico (ADR-007). \\[4pt]
+    Inferencia en Rust (\code{ort}), monitoreo de \textit{Data Drift} (KS y PSI), \textit{Circuit Breakers} deterministas y simulación \textit{Long-Only + Efectivo} con \textit{Volatility Targeting} y \textit{Stop-Loss}. & No opera en corto (\textit{short selling}), no usa apalancamiento ni envía órdenes a brókeres con dinero real. \\[4pt]
+    Monitoreo integral en terminal (\code{tui-monitor}, tema Catppuccin Latte) y orquestación diaria con \code{scripts/run\_daily.sh}. & No persiste aún un libro contable de órdenes en vivo en TimescaleDB (candidato para \texttt{v1.1}). \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Glosario Accesible de Términos Financieros y de ML}
+
+Para facilitar la lectura de este documento a ingenieros de software, científicos de datos o evaluadores técnicos sin formación previa en finanzas cuantitativas, se definen los conceptos fundamentales utilizados en todo el repositorio:
+
+\begin{description}[leftmargin=1.2em, style=nextline]
+  \item[\textbf{OHLCV}] Acrónimo de \textit{Open, High, Low, Close, Volume}: los cinco valores que resumen una sesión bursátil diaria (precio de apertura, máximo, mínimo, cierre y número de acciones negociadas). Se acompaña de \code{adj\_close} (cierre ajustado por \textit{splits} y dividendos).
+  \item[\textbf{\textit{Splits} (desdoblamientos de acciones)}] Operación corporativa que divide cada acción existente en múltiples acciones de menor precio unitario sin alterar el valor total de la empresa (por ejemplo, el \textit{split} 10-por-1 de NVIDIA en junio de 2024). Si no se ajustan retrospectivamente los precios históricos, un \textit{split} parece una caída abrupta del $-90\%$ y corrompe indicadores técnicos y reglas de \textit{Stop-Loss}.
+  \item[\textbf{\textit{Point-in-Time} (PIT)}] Disciplina de ingeniería de datos que garantiza que, al construir variables para una fecha $t$, solo se emplea información que ya era públicamente conocida en o antes de $t$. Por ejemplo, el IPC (\code{CPIAUCSL}) de enero no se conoce el 1 de enero, sino a mediados de febrero cuando lo publica el BLS (\code{release\_date}).
+  \item[\textbf{\textit{Look-Ahead Bias} (fuga de futuro)}] Error metodológico grave que ocurre cuando un modelo o simulador utiliza inadvertidamente datos que no existían en el momento de tomar una decisión (por ejemplo, usar el cierre revisado de un dato macro, leer un reporte 10-Q en la fecha de fin de trimestre en lugar de su \code{filing\_date}, ajustar un escalador sobre todo el dataset o ejecutar una orden al mismo precio de cierre que generó la señal).
+  \item[\textbf{MCC (\textit{Matthews Correlation Coefficient})}] Métrica de clasificación binaria definida en $[-1, +1]$ que considera simultáneamente verdaderos positivos, falsos positivos, verdaderos negativos y falsos negativos. A diferencia de la exactitud (\textit{Accuracy}), un clasificador trivial que predice siempre ``sube'' en un activo alcista como NVDA obtiene $\text{MCC} = 0.0000$, lo que impide engañar a la evaluación.
+  \item[\textbf{Spearman IC (\textit{Information Coefficient})}] Correlación de rangos de Spearman entre los retornos predichos por el modelo y los retornos realizados. Mide si el modelo ordena correctamente las sesiones de mayor y menor retorno esperado, siendo robusto ante valores atípicos. En finanzas cuantitativas, un IC sostenido $> 0.05$ fuera de muestra ya se considera señal útil.
+  \item[\textbf{Ratio de Sharpe}] Medida de rentabilidad ajustada por riesgo definida como el exceso de retorno anualizado sobre la tasa libre de riesgo dividido entre la volatilidad anualizada de la estrategia: $\text{Sharpe} = \frac{\bar{r} - r_f}{\sigma_r}\sqrt{252}$.
+  \item[\textbf{\textit{Max Drawdown} (Máxima Caída)}] Peor pérdida porcentual acumulada desde un máximo histórico de la curva de capital (\textit{peak}) hasta un mínimo posterior (\textit{trough}). Mide el dolor máximo que habría soportado el portafolio.
+  \item[\textbf{Ratio de Calmar}] Cociente entre la tasa de crecimiento anual compuesta (CAGR) y el \textit{Max Drawdown} en valor absoluto ($\text{Calmar} = \text{CAGR} / \text{MaxDD}$). Evalúa cuánto retorno compuesto se obtiene por cada unidad de caída máxima.
+  \item[\textbf{\textit{Turnover} (Rotación de Portafolio)}] Medida de intensidad operativa calculada como el volumen nocional total operado dividido entre el patrimonio promedio del portafolio (anualizado en \code{sim-engine}). Un \textit{turnover} alto multiplica el impacto de comisiones y \textit{slippage}.
+  \item[\textbf{\textit{Data Drift} (Deriva de Datos)}] Cambio estadístico en la distribución de las variables de entrada en producción respecto a la distribución observada durante el entrenamiento. En este proyecto se cuantifica en Rust con el estadístico de \textbf{Kolmogorov-Smirnov (KS)} y el \textbf{\textit{Population Stability Index} (PSI)}.
+  \item[\textbf{\textit{Paper Trading}}] Simulación realista de ejecución de órdenes sobre datos de mercado reales o históricos sin arriesgar capital real, contabilizando comisiones, deslizamiento de precio (\textit{slippage}), efectivo disponible y reglas de control de riesgo.
+\end{description}

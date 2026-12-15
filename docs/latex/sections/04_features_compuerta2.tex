@@ -1,0 +1,136 @@
+\chapter{Ingeniería de Features, Targets y Compuerta 2}
+\label{ch:features}
+
+\section{Transformaciones Causales Clave}
+El crate \code{feature-engine} (\code{rust/crates/feature-engine/src/features.rs}) transforma los datos crudos de TimescaleDB en el \textit{Feature Set} \code{v1.0}, alineado estrictamente al calendario bursátil de \code{NVDA}. Aunque el diseño conceptual inicial en \code{DATA\_CONTRACTS.md} enumeró 34 conceptos, la materialización tabular descompone el régimen macro en 2 columnas (\code{fed\_funds\_rate}, \code{cpi\_yoy}) y la estacionalidad de calendario en 4 componentes trigonométricos (\code{dow\_sin}, \code{dow\_cos}, \code{month\_sin}, \code{month\_cos}), conformando exactamente \textbf{38 columnas de \textit{features}} idénticas en TimescaleDB, Parquet y \code{manifest.json}.
+
+\subsection{Ajuste OHLC por \textit{Splits} y Dividendos}
+Antes de calcular cualquier indicador técnico o de volatilidad intradía (como ATR o Garman-Klass), cada barra diaria de \code{NVDA} se escala mediante el factor de ajuste:
+\begin{equation}
+  f_t = \frac{\text{adj\_close}_t}{\text{close}_t}, \qquad
+  \tilde{O}_t = O_t f_t, \quad
+  \tilde{H}_t = \max(H_t f_t,\, L_t f_t), \quad
+  \tilde{L}_t = \min(H_t f_t,\, L_t f_t), \quad
+  \tilde{C}_t = \text{adj\_close}_t.
+\end{equation}
+Esto garantiza que desdoblamientos corporativos como el \textit{split} 10-por-1 de NVIDIA en junio de 2024 sean completamente continuos y no introduzcan saltos artificiales en retornos ni en rangos intradía.
+
+\subsection{Interpolación Causal del IPC (\texttt{cpi\_yoy})}
+Para cada fecha hábil $t$, \code{compute\_pit\_cpi\_yoy} mantiene un mapa ordenado de \textit{vintages} de \code{CPIAUCSL} únicamente con \code{release\_date <= t}. Sobre el último mes disponible $d_{\text{curr}}$ busca el valor publicado exactamente 12 meses atrás ($d_{\text{prev}}$) para calcular:
+\begin{equation}
+  \text{cpi\_yoy}_t = \frac{\text{CPI}(d_{\text{curr}})}{\text{CPI}(d_{\text{prev}})} - 1.
+\end{equation}
+Si falta una publicación mensual aislada del BLS/FRED (por ejemplo, \code{2025-10-01}), el motor interpola linealmente entre las dos observaciones adyacentes del año previo ($d_{\text{lo}} < d_{\text{prev}} < d_{\text{hi}} < d_{\text{curr}}$) que \textbf{ya habían sido publicadas en o antes de $t$} y disten a lo sumo 62 días de $d_{\text{prev}}$, preservando así la causalidad \textit{Point-in-Time}.
+
+\subsection{Fundamentales Causales y Proxy SUE Estacional}
+Todas las variables fundamentales filtran estrictamente \code{filing\_date <= t}:
+\begin{itemize}[leftmargin=1.5em]
+  \item \textbf{\code{days\_to\_next\_earnings} (sin fuga de futuro):} nunca consulta la fecha del próximo reporte futuro. En su lugar, \code{estimate\_pit\_next\_filing\_gap\_days} estima el intervalo esperado en días calendario usando la mediana histórica de los saltos del mismo trimestre fiscal ($k-4 \to k-3$, $k-8 \to k-7$, $k-12 \to k-11$) entre reportes ya publicados, acotado a $[60, 125]$ días (respaldo de 91 días), y cuenta los días laborables restantes desde $t$.
+  \item \textbf{\code{last\_eps\_surprise\_pct} (Proxy SUE estacional):} dado que las fuentes gratuitas de SEC EDGAR no incluyen estimaciones de consenso de analistas, \code{extract\_pit\_eps\_surprise\_pct} aplica una cascada determinista de 4 niveles: (1) \code{eps\_surprise\_pct} explícito si existe; (2) $(\text{EPS}_{\text{actual}} - \text{EPS}_{\text{est}}) / |\text{EPS}_{\text{est}}|$ si existe consenso; (3) proxy \textit{Seasonal Random-Walk SUE} consistente ante \textit{splits}, calculado con el EPS del año previo publicado dentro del \textit{mismo} reporte 10-Q/10-K:
+  \begin{equation}
+    \text{SUE}_{\text{proxy}} = \frac{\text{EPS}_{\text{actual}} - \text{EPS}_{\text{prior\_year}}}{|\text{EPS}_{\text{prior\_year}}|},
+  \end{equation}
+  y (4) respaldo neutro \code{0.0} si no existe ninguno de los anteriores.
+\end{itemize}
+
+\section{Catálogo Completo de las 38 Features (\texttt{v1.0})}
+La Tabla~\ref{tab:catalogo_features} documenta las 38 variables en el orden exacto exigido por \code{manifest.json} y \code{engineered\_features}.
+
+\begingroup
+\footnotesize
+\begin{longtable}{@{}r p{0.27\textwidth} p{0.10\textwidth} p{0.51\textwidth}@{}}
+  \caption{Catálogo completo de las 38 \textit{features} del \textit{Feature Set} \texttt{v1.0} agrupadas por bloques (A--D).}
+  \label{tab:catalogo_features} \\
+  \toprule
+  \textbf{\#} & \textbf{Columna} & \textbf{Tipo} & \textbf{Definición matemática / regla de cálculo} \\
+  \midrule
+  \endfirsthead
+  \multicolumn{4}{@{}l}{\footnotesize\textit{Continuación de la Tabla~\ref{tab:catalogo_features} — Catálogo de 38 features (\texttt{v1.0})}} \\
+  \toprule
+  \textbf{\#} & \textbf{Columna} & \textbf{Tipo} & \textbf{Definición matemática / regla de cálculo} \\
+  \midrule
+  \endhead
+  \midrule
+  \multicolumn{4}{r@{}}{\footnotesize\textit{Continúa en la página siguiente}} \\
+  \endfoot
+  \bottomrule
+  \endlastfoot
+
+  \multicolumn{4}{@{}l}{\cellcolor{ctpMantle}\textbf{Bloque A — Mercado y Técnico de NVDA (14 features; OHLC ajustado por \textit{splits})}} \\
+  1 & \code{nvda\_log\_ret\_1d} & \code{f64} & Retorno logarítmico diario: $\ln(\tilde{C}_t / \tilde{C}_{t-1})$. \\
+  2 & \code{nvda\_log\_ret\_5d} & \code{f64} & Retorno logarítmico semanal (5 sesiones): $\ln(\tilde{C}_t / \tilde{C}_{t-5})$. \\
+  3 & \code{nvda\_log\_ret\_20d} & \code{f64} & Retorno logarítmico mensual (20 sesiones): $\ln(\tilde{C}_t / \tilde{C}_{t-20})$. \\
+  4 & \code{nvda\_dist\_sma20} & \code{f64} & Distancia relativa a media móvil de 20 sesiones: $(\tilde{C}_t - \text{SMA}_{20}) / \text{SMA}_{20}$. \\
+  5 & \code{nvda\_dist\_sma50} & \code{f64} & Distancia relativa a media móvil de 50 sesiones: $(\tilde{C}_t - \text{SMA}_{50}) / \text{SMA}_{50}$. \\
+  6 & \code{nvda\_realized\_vol\_5d} & \code{f64} & Desviación estándar muestral ($n-1$) de \code{nvda\_log\_ret\_1d} en ventana de 5 días. \\
+  7 & \code{nvda\_realized\_vol\_20d} & \code{f64} & Desviación estándar muestral ($n-1$) de \code{nvda\_log\_ret\_1d} en ventana de 20 días. \\
+  8 & \code{nvda\_atr\_norm\_14d} & \code{f64} & \textit{Average True Range} de Wilder (14 días) normalizado entre $\tilde{C}_t$. \\
+  9 & \code{nvda\_garman\_klass\_vol} & \code{f64} & Volatilidad intradía de Garman-Klass: $\sqrt{\max\big(0,\, \frac{1}{2}\ln^2(\tilde{H}_t/\tilde{L}_t) - (2\ln 2 - 1)\ln^2(\tilde{C}_t/\tilde{O}_t)\big)}$. \\
+  10 & \code{nvda\_rsi\_14} & \code{f64} & \textit{Relative Strength Index} suavizado de Wilder (14 días), acotado a $[0, 100]$. \\
+  11 & \code{nvda\_macd\_line} & \code{f64} & Línea MACD: $\text{EMA}_{12}(\tilde{C}) - \text{EMA}_{26}(\tilde{C})$. \\
+  12 & \code{nvda\_macd\_hist} & \code{f64} & Histograma MACD: $\text{MACD}_t - \text{EMA}_9(\text{MACD})$. \\
+  13 & \code{nvda\_bb\_pos\_20} & \code{f64} & Posición en Bandas de Bollinger (20, $2\sigma$): $\big(\tilde{C}_t - (\text{SMA}_{20} - 2\sigma_{20})\big)/(4\sigma_{20})$. \\
+  14 & \code{nvda\_rel\_vol\_20d} & \code{f64} & Volumen relativo: $V_t / \text{SMA}_{20}(V)$. \\[4pt]
+
+  \multicolumn{4}{@{}l}{\cellcolor{ctpMantle}\textbf{Bloque B — Ecosistema de Semiconductores e Índices (10 features; \textit{forward-fill} PIT si falta sesión)}} \\
+  15 & \code{tsm\_ret\_5d} & \code{f64} & Retorno logarítmico a 5 sesiones de TSMC (\code{TSM}, proveedor fundición). \\
+  16 & \code{asml\_ret\_5d} & \code{f64} & Retorno logarítmico a 5 sesiones de ASML (\code{ASML}, proveedor litografía). \\
+  17 & \code{amd\_ret\_5d} & \code{f64} & Retorno logarítmico a 5 sesiones de AMD (\code{AMD}, competidor GPU). \\
+  18 & \code{intc\_ret\_5d} & \code{f64} & Retorno logarítmico a 5 sesiones de Intel (\code{INTC}, competidor). \\
+  19 & \code{msft\_ret\_5d} & \code{f64} & Retorno logarítmico a 5 sesiones de Microsoft (\code{MSFT}, cliente). \\
+  20 & \code{meta\_ret\_5d} & \code{f64} & Retorno logarítmico a 5 sesiones de Meta (\code{META}, cliente). \\
+  21 & \code{soxx\_ret\_5d} & \code{f64} & Retorno logarítmico a 5 sesiones del ETF de semiconductores (\code{SOXX}). \\
+  22 & \code{qqq\_ret\_5d} & \code{f64} & Retorno logarítmico a 5 sesiones del índice NASDAQ-100 (\code{QQQ}). \\
+  23 & \code{corr\_nvda\_soxx\_20d} & \code{f64} & Correlación de Pearson móvil (20 días) entre retornos diarios de NVDA y SOXX, en $[-1,1]$. \\
+  24 & \code{corr\_nvda\_qqq\_20d} & \code{f64} & Correlación de Pearson móvil (20 días) entre retornos diarios de NVDA y QQQ, en $[-1,1]$. \\[4pt]
+
+  \multicolumn{4}{@{}l}{\cellcolor{ctpMantle}\textbf{Bloque C — Macroeconomía: FRED/ALFRED y Mercado (6 features; \code{release\_date <= t})}} \\
+  25 & \code{vix\_level} & \code{f64} & Nivel de cierre del índice de volatilidad implícita VIX en $t$. \\
+  26 & \code{vix\_chg\_5d} & \code{f64} & Cambio porcentual a 5 sesiones del VIX: $(\text{VIX}_t / \text{VIX}_{t-5}) - 1$. \\
+  27 & \code{us10y\_level} & \code{f64} & Rendimiento del Bono del Tesoro de EE.\,UU. a 10 años (\code{DGS10}) conocido en $t$. \\
+  28 & \code{us10y\_chg\_5d} & \code{f64} & Diferencia absoluta a 5 sesiones de \code{DGS10}: $\text{DGS10}_t - \text{DGS10}_{t-5}$. \\
+  29 & \code{fed\_funds\_rate} & \code{f64} & Última tasa efectiva de la Fed (\code{FEDFUNDS}) publicada con \code{release\_date <= t}. \\
+  30 & \code{cpi\_yoy} & \code{f64} & Inflación interanual del IPC (\code{CPIAUCSL}) calculada estrictamente sobre \textit{vintages} $\le t$. \\[4pt]
+
+  \multicolumn{4}{@{}l}{\cellcolor{ctpMantle}\textbf{Bloque D — Fundamentales SEC EDGAR y Calendario Cíclico (8 features; \code{filing\_date <= t})}} \\
+  31 & \code{days\_to\_next\_earnings} & \code{i32} & Días laborables estimados hasta el próximo reporte usando únicamente \textit{filings} $\le t$. \\
+  32 & \code{days\_since\_last\_earnings} & \code{i32} & Días hábiles exactos transcurridos desde el último \code{filing\_date <= t}. \\
+  33 & \code{last\_eps\_surprise\_pct} & \code{f64} & Sorpresa de EPS del último reporte (consenso o proxy SUE estacional de 4 niveles). \\
+  34 & \code{last\_yoy\_rev\_growth} & \code{f64} & Crecimiento interanual de ingresos del último 10-Q/10-K publicado ($\le t$). \\
+  35 & \code{dow\_sin} & \code{f64} & Seno cíclico del día hábil de la semana: $\sin(2\pi \cdot d / 5)$, $d \in \{0,\dots,4\}$. \\
+  36 & \code{dow\_cos} & \code{f64} & Coseno cíclico del día hábil de la semana: $\cos(2\pi \cdot d / 5)$. \\
+  37 & \code{month\_sin} & \code{f64} & Seno cíclico del mes del año: $\sin(2\pi \cdot (m-1) / 12)$, $m \in \{1,\dots,12\}$. \\
+  38 & \code{month\_cos} & \code{f64} & Coseno cíclico del mes del año: $\cos(2\pi \cdot (m-1) / 12)$. \\
+\end{longtable}
+\endgroup
+
+\section{Definición Matemática de los 3 Targets a \texorpdfstring{$t+5$}{t+5}, \textit{Warm-Up} y Cola}
+Para cada sesión $t$ con índice $i < n - 5$, las tres variables objetivo sobre precios ajustados $\tilde{C}_t$ y retornos diarios $r_k = \ln(\tilde{C}_k / \tilde{C}_{k-1})$ se definen como:
+\begin{align}
+  y^{\text{dir}}_t &= \mathbb{I}\!\left(\tilde{C}_{t+5} > \tilde{C}_t\right) \in \{0, 1\}, \\
+  y^{\text{ret}}_t &= \ln\!\left(\frac{\tilde{C}_{t+5}}{\tilde{C}_t}\right), \\
+  y^{\text{vol}}_t &= \sqrt{\frac{1}{4}\sum_{k=1}^{5}\left(r_{t+k} - \bar{r}_{t+1:t+5}\right)^2}, \qquad \bar{r}_{t+1:t+5} = \frac{1}{5}\sum_{k=1}^{5} r_{t+k}.
+\end{align}
+
+El control de validez temporal establece dos fronteras estrictas:
+\begin{itemize}[leftmargin=1.5em]
+  \item \textbf{Ventana de calentamiento (\textit{warm-up} de 50 días hábiles):} las primeras 50 sesiones ($i < 50$, necesarias para estabilizar \code{SMA50} y las EMAs del MACD) se marcan obligatoriamente con \code{is\_valid\_row = false} y se excluyen del \textit{snapshot} Parquet.
+  \item \textbf{Cola de 5 días hábiles ($i \ge n - 5$):} las últimas 5 sesiones todavía no disponen de precio en $t+5$, por lo que mantienen sus 38 \textit{features} completas y finitas (\code{is\_valid\_row = true}) pero dejan los 3 targets en \code{NULL}. Así, la inferencia diaria opera hasta la última sesión disponible, mientras que Python filtra los targets \code{NULL} exclusivamente al construir los pliegues supervisados de entrenamiento.
+\end{itemize}
+
+\section{Compuerta 2: Auditoría Contrafactual y Exportación Parquet}
+El módulo \code{feature-engine/src/audit.rs} implementa la \textbf{Compuerta 2} (\code{audit\_gate2}), la cual exige el cumplimiento simultáneo de cinco invariantes:
+\begin{enumerate}[leftmargin=1.5em]
+  \item Exactamente 50 filas iniciales con \code{is\_valid\_row = false}.
+  \item Cero valores \code{NULL}, \code{NaN} o \code{Inf} en las 38 \textit{features} de toda fila válida ($i \ge 50$).
+  \item Cero targets faltantes fuera de la cola y exactamente \code{NULL} en los 3 targets de las últimas 5 sesiones.
+  \item Cotas de dominio válidas: $\text{RSI}_{14} \in [0, 100]$, correlaciones y trigonométricas en $[-1, 1]$, volatilidades y volumen relativo $\ge 0$, contadores de días $\ge 0$.
+  \item \textbf{Verificación contrafactual por truncamiento de prefijo:} selecciona 5 puntos de control distribuidos a lo largo del historial post-\textit{warm-up}; para cada fecha de corte $c$, trunca las entradas crudas descartando toda barra con fecha $> c$, todo dato macro con \code{release\_date > c} y todo reporte SEC con \code{filing\_date > c}, recalcula el catálogo completo y verifica \textbf{igualdad exacta bit-a-bit} (\code{features\_equal\_exact}) en las 38 \textit{features}. Si alguna \textit{feature} cambiara al ocultar el futuro, la Compuerta 2 falla inmediatamente.
+\end{enumerate}
+
+Una vez aprobada la Compuerta 2, \code{snapshot.rs} exporta las filas con \code{is\_valid\_row = true} a un archivo Apache Parquet comprimido con \textbf{Zstd} mediante escritura atómica (\code{.parquet.tmp} $\to$ \code{rename}), protegiendo la inmutabilidad salvo que se pase explícitamente \code{--overwrite-snapshot}. El \textit{snapshot} oficial de \texttt{v1.0.0} (\code{artifacts/snapshots/features\_v1.0\_2026-12.parquet}) contiene:
+\begin{itemize}[leftmargin=1.5em]
+  \item \textbf{Columnas:} 44 (\code{timestamp}, \code{feature\_set\_version}, 38 \textit{features}, 3 targets, \code{is\_valid\_row}).
+  \item \textbf{Filas válidas exportadas:} \textbf{2{,}954} (rango \code{2015-03-17} a \code{2026-12-11}).
+  \item \textbf{Filas etiquetadas con targets completos:} \textbf{2{,}949}; \textbf{filas de cola con targets \code{NULL}:} \textbf{5}.
+\end{itemize}

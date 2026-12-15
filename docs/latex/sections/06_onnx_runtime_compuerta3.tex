@@ -1,0 +1,104 @@
+\chapter{Runtime ONNX en Rust, Compuerta 3, Drift y Circuit Breaker}
+\label{ch:onnx_runtime}
+
+\section{Contrato de \texttt{manifest.json} y Tensores ONNX}
+La frontera entre el Plano de Entrenamiento (Python) y el Plano de Ejecución (Rust) está gobernada por una interfaz ONNX unificada (\code{python/src/model\_exporter.py} y \code{rust/crates/\allowbreak shared-types/src/manifest.rs}), idéntica sin importar si el Champion activo es un modelo tabular (\code{BM-02}) o una red neuronal secuencial (\code{NN-01}):
+
+\begin{itemize}[leftmargin=1.5em]
+  \item \textbf{Tensor de entrada:} \code{features} de tipo \code{float32} y forma \code{[batch, window\_size, 38]} (\code{window\_size = 1} para \code{BM-02}; \code{window\_size = 20} para \code{NN-01}).
+  \item \textbf{Tensores de salida (3 cabezas):} \code{dir\_prob} ($\in [0, 1]$), \code{ret\_pred} ($\in \mathbb{R}$) y \code{vol\_pred} ($\ge 10^{-6}$), cada uno de tipo \code{float32} y forma \code{[batch, 1]}.
+\end{itemize}
+
+Cada versión en \code{artifacts/models/vX.Y/} empaqueta \code{model.onnx} junto a \code{manifest.json}, cuya estructura Rust (\code{ModelManifest}) valida en tiempo de carga:
+\begin{enumerate}[leftmargin=1.5em]
+  \item \code{model\_version} (\code{"v1.0.0"}), \code{feature\_set\_version} (\code{"v1.0"}) y \code{window\_size} (\code{1}).
+  \item \code{feature\_order}: arreglo ordenado con los 38 nombres exactos de columnas.
+  \item \code{scaler}: \code{scaler\_type = "RobustScaler"} más los vectores \code{center} (mediana) y \code{scale} (IQR) ajustados en entrenamiento.
+  \item \code{drift\_baseline}: 9 cuantiles por \textit{feature} (\code{[0.01, 0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99]}), 11 bordes de histograma (\code{histogram\_edges}) y 10 probabilidades suavizadas (\code{histogram\_probs}) para las pruebas KS y PSI.
+  \item \code{validation\_metrics}: resumen \textit{out-of-sample} (\code{mcc = 0.074693}, \code{mae = 0.062073}, \code{pinball\_or\_huber = 0.005757}).
+\end{enumerate}
+
+\section{Motor \texttt{inference-runtime} en Rust (\texttt{ort})}
+El crate \code{inference-runtime} (\code{rust/crates/inference-runtime/}) ejecuta el grafo ONNX en Rust mediante \code{ort = "2.0.0-rc.10"} con garantías estrictas de determinismo y seguridad:
+\begin{itemize}[leftmargin=1.5em]
+  \item Inicializa un único entorno global de ONNX Runtime (\code{OnceLock<Environment>}) y configura \code{with\_intra\_threads(1)} para garantizar reproducibilidad numérica exacta.
+  \item Verifica en arranque (\code{validate\_onnx\_io\_contract}) que los nombres de entrada y salida del grafo coincidan exactamente con \code{["features"]} y \code{["dir\_prob", "ret\_pred", "vol\_pred"]}.
+  \item Replica en \code{scaler.rs} el escalado exacto de \code{scikit-learn} en precisión \code{f64} antes de convertir a \code{f32}:
+  \begin{equation}
+    z_j = \frac{x_j - \text{center}_j}{\tilde{s}_j}, \qquad
+    \tilde{s}_j = \begin{cases} 1.0 & \text{si } \text{scale}_j = 0.0, \\ \text{scale}_j & \text{en otro caso.} \end{cases}
+  \end{equation}
+  Cualquier desajuste en el orden de columnas, tamaño de ventana o valor no finito (\code{NaN}/\code{Inf}) es rechazado de forma segura sin producir \textit{panics}.
+\end{itemize}
+
+\section{Compuerta 3: Paridad Numérica Rust vs. Python}
+Para garantizar que el cambio de lenguaje entre Python y Rust no altere las predicciones, \code{model\_exporter.py} genera \code{artifacts/models/v1.0/parity\_reference.json} con \textbf{126 muestras reales de validación} y sus salidas de referencia de \code{onnxruntime} en Python (donde Python vs. ORT ya había verificado una diferencia máxima $\le 5.96 \times 10^{-8}$). La prueba de integración \code{gate3\_rust\_vs\_python\_onnxruntime\_parity} (\code{tests/parity\_test.rs}) ejecuta el motor Rust sobre esas mismas 126 muestras. La Tabla~\ref{tab:paridad_gate3} resume los resultados reales medidos.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{Resultados reales de la Compuerta 3: paridad numérica Rust (\code{ort}) vs. Python (\code{onnxruntime}) sobre 126 muestras reales de validación (\texttt{v1.0.0}).}
+  \label{tab:paridad_gate3}
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    \textbf{Componente / Salida} & \textbf{Muestras ($N$)} & \textbf{Error máx. absoluto} & \textbf{Tolerancia} & \textbf{Estado} \\
+    \midrule
+    \code{RobustScaler} (\code{f32}) & 126 ($\times 38$ cols) & $0.000 \times 10^{0}$ & $\le 1.0 \times 10^{-6}$ & \textcolor{ctpGreen}{\textbf{APROBADO}} \\
+    \code{dir\_prob} (dirección) & 126 & $1.788 \times 10^{-7}$ & $\le 1.0 \times 10^{-4}$ & \textcolor{ctpGreen}{\textbf{APROBADO}} \\
+    \code{ret\_pred} (retorno $t+5$) & 126 & $4.470 \times 10^{-8}$ & $\le 1.0 \times 10^{-4}$ & \textcolor{ctpGreen}{\textbf{APROBADO}} \\
+    \code{vol\_pred} (volatilidad $t+5$) & 126 & $7.451 \times 10^{-9}$ & $\le 1.0 \times 10^{-4}$ & \textcolor{ctpGreen}{\textbf{APROBADO}} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Formulación Matemática de \textit{Data Drift} (KS y PSI)}
+El módulo \code{drift.rs} (\code{DriftDetector}) compara una ventana reciente de muestras crudas (sin escalar) contra \code{manifest.drift\_baseline} mediante dos estadísticos complementarios para cada una de las 38 \textit{features}:
+
+\subsection{Population Stability Index (PSI)}
+Sobre los $B = 10$ intervalos definidos por \code{histogram\_edges}, se calcula la proporción observada suavizada $p_b = (c_b + \varepsilon) / \sum_{k=1}^{B} (c_k + \varepsilon)$ con $\varepsilon = 10^{-6}$ y se compara contra la proporción esperada de entrenamiento $q_b$ (\code{histogram\_probs}):
+\begin{equation}
+  \text{PSI} = \sum_{b=1}^{10} (p_b - q_b)\,\ln\!\left(\frac{p_b}{q_b}\right) \ge 0.
+\end{equation}
+
+\subsection{Estadístico de Kolmogorov-Smirnov (KS) y \texorpdfstring{$p$}{p}-valor Asintótico}
+Se reconstruye una función de distribución acumulada (CDF) de referencia lineal a trozos $F_0(x)$ usando 11 nodos ordenados: $(\text{min}, 0)$, los 9 cuantiles $(q_i, p_i)$ del manifiesto y $(\text{max}, 1)$. Dada la muestra reciente ordenada $x_{(1)} \le \dots \le x_{(n)}$, el estadístico KS de una muestra es:
+\begin{equation}
+  D_n = \max_{1 \le i \le n} \max\!\left(\left|\frac{i}{n} - F_0(x_{(i)})\right|,\; \left|F_0(x_{(i)}) - \frac{i-1}{n}\right|\right) \in [0, 1],
+\end{equation}
+acompañado del $p$-valor asintótico de Stephens:
+\begin{equation}
+  \lambda = \left(\sqrt{n} + 0.12 + \frac{0.11}{\sqrt{n}}\right) D_n, \qquad
+  p \approx 2 \sum_{k=1}^{100} (-1)^{k-1} \exp(-2 k^2 \lambda^2).
+\end{equation}
+
+\section{Máquina de Estados del \textit{Circuit Breaker}}
+El módulo \code{circuit\_breaker.rs} implementa un evaluador determinista libre de \textit{panics} que gobierna \code{InferenceEngine::predict\_window\_guarded}. Su salida (\code{CircuitBreakerVerdict}) adopta uno de tres estados ordenados por severidad (\code{Healthy < Warning < Tripped}), ilustrados en la Figura~\ref{fig:circuit_breaker}.
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{\textwidth}{!}{%
+  \begin{tikzpicture}[
+    node distance=1.8cm and 2.8cm,
+    font=\sffamily\footnotesize,
+    state/.style={rectangle, rounded corners=6pt, thick, minimum width=3.4cm, minimum height=1.35cm, align=center, text=ctpText, inner sep=6pt},
+    edge/.style={-{Stealth[length=2.4mm]}, thick, color=ctpText}
+  ]
+    \node[state, draw=ctpGreen, fill=ctpGreen!14] (healthy) {\textbf{\texttt{Healthy}}\\Ejecución permitida\\0 alertas activas};
+    \node[state, draw=ctpYellow, fill=ctpYellow!16, right=2.9cm of healthy] (warning) {\textbf{\texttt{Warning}}\\Ejecución permitida\\con alerta auditable};
+    \node[state, draw=ctpRed, fill=ctpRed!16, right=2.9cm of warning] (tripped) {\textbf{\texttt{Tripped}}\\Señal bloqueada\\$\rightarrow$ \textbf{100\% Efectivo}};
+
+    \draw[edge, color=ctpYellow] (healthy.east) -- node[above, align=center, font=\sffamily\scriptsize, text=ctpText] {$\text{PSI} \ge 0.10$ o\\$\text{KS} \ge 0.20$ ($\le 35\%$ feats)} (warning.west);
+    \draw[edge, color=ctpRed] (warning.east) -- node[above, align=center, font=\sffamily\scriptsize, text=ctpText] {$\text{PSI} \ge 0.25$ o $\text{KS} \ge 0.35$\\o $> 35\%$ feats en Warning} (tripped.west);
+    \draw[edge, color=ctpRed] (healthy.south) |- ++(0,-1.05) -| node[pos=0.25, below, align=center, font=\sffamily\scriptsize, text=ctpRed] {Fallo duro: \texttt{NaN}/\texttt{Inf} en entrada o salida, desajuste de esquema/ventana,\\error ONNX o salida fuera de rango (\texttt{dir\_prob}, \texttt{ret\_pred}, \texttt{vol\_pred})} (tripped.south);
+  \end{tikzpicture}%
+  }
+  \caption{Máquina de estados del \textit{Circuit Breaker} determinista en \code{inference-runtime} (ADR-007).}
+  \label{fig:circuit_breaker}
+\end{figure}
+
+Los umbrales por defecto (\code{CircuitBreakerConfig::default()}) son:
+\begin{itemize}[leftmargin=1.5em]
+  \item \textbf{Rangos válidos de salida:} \code{dir\_prob} $\in [-10^{-5},\, 1+10^{-5}]$, \code{ret\_pred} $\in [-1.0,\, 1.0]$, \code{vol\_pred} $\in [10^{-6}-10^{-9},\, 1.0]$.
+  \item \textbf{Umbrales de \textit{Data Drift}:} \code{PSI}: \textit{Warning} $\ge 0.10$, \textit{Tripped} $\ge 0.25$; \code{KS}: \textit{Warning} $\ge 0.20$, \textit{Tripped} $\ge 0.35$; \code{trip\_on\_any\_severe\_drift = true}; fracción máxima de \textit{features} en \textit{Warning} antes de disparar \textit{Tripped}: \code{max\_warning\_feature\_ratio = 0.35} (35\%).
+\end{itemize}
+Cada transición emite razones estructuradas serializables (\code{BreakerReason}) y, en caso de disparo posterior a la inferencia, conserva \code{raw\_prediction} solo para auditoría mientras devuelve \code{prediction = None} al simulador.
